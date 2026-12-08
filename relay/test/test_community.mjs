@@ -37,6 +37,7 @@ const fake = {
   guilds: { [ALICE]: [GUILD, "555555555555555555"], [BOB]: ["555555555555555555"] },
   codes: { goodA: ALICE, goodB: BOB },
   refreshes: 0,
+  commandPuts: [],
 };
 const nid = () => String(++fake.ids);
 
@@ -53,6 +54,11 @@ const server = createServer(async (req, res) => {
   };
   const botAuth = req.headers.authorization === "Bot bottok";
   let m;
+  if (req.method === "PUT" && (m = p.match(/^\/applications\/(\d+)\/commands$/))) {
+    if (!botAuth) return send(401, { code: 0 });
+    fake.commandPuts.push(body);
+    return send(200, body);
+  }
   if (req.method === "POST" && (m = p.match(/^\/guilds\/(\d+)\/channels$/))) {
     if (!botAuth) return send(401, { code: 0 });
     const id = nid();
@@ -289,6 +295,34 @@ try {
   r = await msg("101", JOB, "after delete");
   const st3 = sql(`SELECT thread_id FROM guild_threads WHERE key = 'server:${JOB}'`)[0];
   check("deleted thread is re-created", (await r.json()).results.server === true && st3.thread_id !== st.thread_id && fake.threads.get(st3.thread_id).members.has(ALICE));
+
+  // Slash commands registered by the relay itself
+  check("relay registered the slash commands by itself (once)",
+    fake.commandPuts.length === 1 && fake.commandPuts[0].some((c) => c.name === "filter") && sql("SELECT value FROM settings WHERE key = 'commands_version'")[0]?.value,
+    JSON.stringify(fake.commandPuts.map((c) => c.map?.((x) => x.name))));
+
+  // Relay-wide filter
+  sql("INSERT INTO filter_words (word, created_at) VALUES ('zonkword', 0)");
+  sql("INSERT INTO settings (key, value) VALUES ('filter_version', 'v-test') ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+  await wait(61000); // filter version is re-checked once a minute
+  j = await (await msg("101", JOB, "you z0nkword ok")).json();
+  check("relay-wide filter hides words in community posts", fake.posts.at(-1).body.content === "you ######## ok", fake.posts.at(-1).body.content);
+
+  // /filter for this community
+  const sub = (name, words) => [{ name, type: 1, options: words === undefined ? [] : [{ name: "words", type: 3, value: words }] }];
+  j = await (await discord(cmd("filter", BOB, "0", sub("add", "blorp")))).json();
+  check("/filter refused without Manage Server", /Manage Server/.test(j.data.content));
+  j = await (await discord(cmd("filter", ALICE, String(1 << 5), sub("add", "Blorp, two  words, blorp")))).json();
+  check("/filter add", /Added 2 word/.test(j.data.content) && j.data.flags === 64, j.data.content);
+  j = await (await discord(cmd("filter", ALICE, String(1 << 5), sub("list")))).json();
+  check("/filter list (spoilered)", /\|\|blorp\|\|/.test(j.data.content) && /\|\|two words\|\|/.test(j.data.content), j.data.content);
+  await wait(61000); // per-server filter cache is one minute
+  j = await (await msg("101", JOB, "a bl0rp and two_words here")).json();
+  check("community's own words hidden in its posts", fake.posts.at(-1).body.content === "a ##### and ######### here", fake.posts.at(-1).body.content);
+  j = await (await app(`/feed?jobId=${JOB}`)).json();
+  check("...but the app's history only uses the relay-wide list", j.messages.at(-1).text === "a bl0rp and two_words here", JSON.stringify(j.messages.at(-1)));
+  j = await (await discord(cmd("filter", ALICE, String(1 << 5), sub("remove", "blorp, nothere")))).json();
+  check("/filter remove", /Removed 1 word/.test(j.data.content), j.data.content);
 
   // Bob: linked, but not in the community's server
   j = await (await app("/link/start", { userId: "202" })).json();

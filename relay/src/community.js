@@ -220,12 +220,14 @@ export async function removeGuild(env, guildId) {
 // ---------- posting a message ----------
 
 // targets: [{ key, makeName, afterCreate }]. Returns { "<guild name>": { "<key>": true|"<reason>" } }.
-export async function postToCommunities(env, userId, targets, payload, deadline, allowNew) {
+// mask(guildId, payload): the payload with that community's own filter words hidden.
+export async function postToCommunities(env, userId, targets, payload, deadline, allowNew, mask) {
   const out = {};
   for (const g of await communitiesFor(env, userId)) {
     const res = (out[g.name || g.guild_id] = {});
+    const p = mask ? await mask(g.guild_id, payload) : payload;
     for (const t of targets) {
-      res[t.key] = await postOne(env, g, t, payload, deadline, allowNew);
+      res[t.key] = await postOne(env, g, t, p, deadline, allowNew);
     }
   }
   return out;

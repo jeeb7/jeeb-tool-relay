@@ -1,5 +1,5 @@
-// Registers the bot's slash commands everywhere the bot is added (global commands):
-//   /setup [channel]  /remove  (server admins)   /status  /link <code>  /unlink
+// Registers the bot's slash commands everywhere the bot is added (global commands), from src/commands.js.
+// The relay also does this by itself after an update, so you normally don't need this script.
 // Run it yourself:   node scripts/register-commands.mjs
 // It asks for the Application ID and bot token (or reads DISCORD_APP_ID / DISCORD_BOT_TOKEN from the
 // environment). The token is only sent to Discord and never saved.
@@ -51,38 +51,7 @@ if (!/^\d{5,25}$/.test(APP) || !TOKEN || (OLD_GUILD && !/^\d{5,25}$/.test(OLD_GU
   process.exit(1);
 }
 
-const GUILD_ONLY = [0]; // interaction context: inside a server
-const commands = [
-  {
-    name: "setup",
-    description: "Set up Roblox Chat Relay in this server",
-    default_member_permissions: String(1 << 5), // Manage Server
-    contexts: GUILD_ONLY,
-    options: [
-      {
-        type: 7,
-        name: "channel",
-        description: "Use this channel instead of making #roblox-chat",
-        required: false,
-        channel_types: [0],
-      },
-    ],
-  },
-  {
-    name: "remove",
-    description: "Stop Roblox Chat Relay posting in this server",
-    default_member_permissions: String(1 << 5),
-    contexts: GUILD_ONLY,
-  },
-  { name: "status", description: "Is Roblox Chat Relay set up here?", contexts: GUILD_ONLY },
-  {
-    name: "link",
-    description: "Connect your Discord account to your Roblox account in the Roblox Chat Relay app",
-    contexts: GUILD_ONLY,
-    options: [{ type: 3, name: "code", description: "The 6-character code shown in the app", required: true, min_length: 6, max_length: 6 }],
-  },
-  { name: "unlink", description: "Disconnect your Discord account from your Roblox account", contexts: GUILD_ONLY },
-];
+const { COMMANDS: commands } = await import("../src/commands.js");
 
 async function put(path, body) {
   const res = await fetch(`https://discord.com/api/v10${path}`, {

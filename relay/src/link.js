@@ -271,6 +271,12 @@ export async function interactions(req, env, ctx) {
       return reply(await guildStatus(env, guildId));
     }
 
+    if (cmd === "filter") {
+      if (!guildId) return reply("Run this inside a server.");
+      if (!isServerAdmin(body.member)) return reply("Only people with **Manage Server** can do this.");
+      return reply(await guildFilterCommand(env, guildId, body.data?.options?.[0]));
+    }
+
     if (cmd === "setup" || cmd === "remove") {
       if (!guildId) return reply("Run this inside a server.");
       if (!isServerAdmin(body.member)) return reply("Only people with **Manage Server** can do this.");
@@ -303,6 +309,58 @@ export async function interactions(req, env, ctx) {
     return reply("Unknown command.");
   }
   return json({ error: "unsupported interaction" }, 400);
+}
+
+const MAX_GUILD_WORDS = 300;
+const MAX_WORD_LEN = 40;
+
+function filterWords(text) {
+  return [
+    ...new Set(
+      String(text ?? "")
+        .split(",")
+        .map((w) => w.replace(/[\u0000-\u001f\u007f]/g, "").trim().toLowerCase().replace(/\s+/g, " "))
+        .filter((w) => w && Array.from(w).length <= MAX_WORD_LEN),
+    ),
+  ].slice(0, 50);
+}
+
+// /filter add|remove|list: this community's own words, on top of the relay-wide list.
+async function guildFilterCommand(env, guildId, sub) {
+  const words = filterWords(sub?.options?.find((o) => o.name === "words")?.value);
+  if (sub?.name === "list") {
+    const { results } = await env.DB.prepare("SELECT word FROM guild_filter_words WHERE guild_id = ? ORDER BY word")
+      .bind(guildId)
+      .all();
+    if (!results?.length) return "This server has no extra words. Slurs are already hidden everywhere by Chat Relay's own list.";
+    // Spoilered, so the list itself isn't on show.
+    return cutText(`**${results.length} extra word(s)** hidden in this server: ${results.map((r) => `||${r.word.replace(/\|/g, "")}||`).join(", ")}`, 1900);
+  }
+  if (!words.length) return "Give one or more words, separated by commas.";
+  if (sub?.name === "add") {
+    const have = await env.DB.prepare("SELECT COUNT(*) AS n FROM guild_filter_words WHERE guild_id = ?").bind(guildId).first();
+    const room = Math.max(0, MAX_GUILD_WORDS - (have?.n ?? 0));
+    const add = words.slice(0, room);
+    if (!add.length) return `This server already has the most words allowed (${MAX_GUILD_WORDS}). Remove some first.`;
+    const now = Date.now();
+    await env.DB.batch(
+      add.map((w) => env.DB.prepare("INSERT OR IGNORE INTO guild_filter_words (guild_id, word, created_at) VALUES (?, ?, ?)").bind(guildId, w, now)),
+    );
+    return `Added ${add.length} word(s). Within a minute they'll show as ### in Roblox chat posted here.` +
+      (add.length < words.length ? ` (${words.length - add.length} not added: the limit is ${MAX_GUILD_WORDS}.)` : "");
+  }
+  if (sub?.name === "remove") {
+    const res = await env.DB.batch(
+      words.map((w) => env.DB.prepare("DELETE FROM guild_filter_words WHERE guild_id = ? AND word = ?").bind(guildId, w)),
+    );
+    const n = res.reduce((t, r) => t + (r.meta?.changes ?? 0), 0);
+    return n ? `Removed ${n} word(s). Takes effect within a minute.` : "None of those words were in this server's list.";
+  }
+  return "Use /filter add, /filter remove or /filter list.";
+}
+
+function cutText(s, n) {
+  return s.length > n ? s.slice(0, n - 1) + "…" : s;
 }
 
 function isServerAdmin(member) {

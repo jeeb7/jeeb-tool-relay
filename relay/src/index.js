@@ -37,7 +37,8 @@
 // A Cron Trigger (wrangler.toml) runs scheduled() to prune old history, rate rows and profiles.
 
 import { interactions, invite, linkStart, linkStatus, oauthCallback, oauthStart, refreshGuilds } from "./link.js";
-import { BOT_PERMISSIONS, SERVER_THREAD_KEEP_MS, postToCommunities, syncPresence } from "./community.js";
+import { BOT_PERMISSIONS, SERVER_THREAD_KEEP_MS, bot, postToCommunities, syncPresence } from "./community.js";
+import { COMMANDS, COMMANDS_VERSION } from "./commands.js";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I
 const CODE_RE = /^[A-HJ-NP-Z2-9]{4}$/;
@@ -96,6 +97,7 @@ const CLOSED = "";
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
+    if (!commandsChecked && ctx?.waitUntil) ctx.waitUntil(ensureCommands(env));
     if (url.pathname === "/health") return json({ ok: true });
     if (req.method === "GET" && url.pathname === "/invite") return invite(env, BOT_PERMISSIONS);
     if (req.method === "GET" && (url.pathname === "/oauth/start" || url.pathname === "/oauth/callback")) {
@@ -152,6 +154,8 @@ export default {
   // Cron Trigger (see wrangler.toml). Opportunistic pruning in storeMessage stays as a fallback.
   async scheduled(event, env, ctx) {
     ctx.waitUntil(cleanup(env));
+    commandsChecked = false;
+    ctx.waitUntil(ensureCommands(env));
   },
 };
 
@@ -263,7 +267,12 @@ async function handleMessage(req, env, deadline) {
     { key: serverKey, makeName: once(() => serverThreadName(placeId, universeId, jobId, env)), afterCreate: joinLink },
     ...openLobbies.map((code) => ({ key: `lobby:${code}`, makeName: () => `Lobby ${code}` })),
   ];
-  const communities = await postToCommunities(env, userId, targets, payload, deadline, communityThreadGate(env, userId, ip));
+  const communities = await postToCommunities(env, userId, targets, payload, deadline, communityThreadGate(env, userId, ip), async (guildId, p) => {
+    const gf = await getGuildFilter(env, guildId);
+    if (!gf) return p;
+    const content = maskWords(p.content, gf);
+    return { ...p, content: content === p.content ? content : noHeading(content, p.content), username: maskWords(p.username, gf) };
+  });
   const sent = (key) =>
     (forum && results[key === serverKey ? "server" : key.slice(6)] === true) ||
     Object.values(communities).some((c) => c[key] === true);
@@ -820,6 +829,54 @@ function noHeading(text, typed) {
   if (text === typed) return text;
   const m = text.match(/^-?#/);
   return m ? `${text.slice(0, m[0].length - 1)}\\${text.slice(m[0].length - 1)}` : text;
+}
+
+// Each community's own words (/filter), cached per instance for a minute.
+const guildFilterCache = new Map(); // guildId -> { at, filter }
+
+async function getGuildFilter(env, guildId) {
+  const now = Date.now();
+  const hit = guildFilterCache.get(guildId);
+  if (hit && now - hit.at < FILTER_CHECK_MS) return hit.filter;
+  let filter = null;
+  try {
+    const { results } = await env.DB.prepare("SELECT word FROM guild_filter_words WHERE guild_id = ?").bind(guildId).all();
+    filter = buildFilter((results ?? []).map((r) => normWord(r.word)));
+  } catch (err) {
+    if (!String(err).includes("no such table")) throw err;
+  }
+  if (guildFilterCache.size > 1000) guildFilterCache.clear();
+  guildFilterCache.set(guildId, { at: now, filter });
+  return filter;
+}
+
+// ---------- slash commands ----------
+
+// Registers the bot's slash commands with Discord when COMMANDS_VERSION changes (once per instance;
+// the hourly cron checks again). Needs DISCORD_BOT_TOKEN and DISCORD_APP_ID.
+let commandsChecked = false;
+
+async function ensureCommands(env) {
+  if (commandsChecked || !env.DISCORD_BOT_TOKEN || !env.DISCORD_APP_ID) return;
+  commandsChecked = true;
+  try {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'commands_version'").first();
+    if (row?.value === COMMANDS_VERSION) return;
+    const res = await bot(env, "PUT", `/applications/${env.DISCORD_APP_ID}/commands`, COMMANDS);
+    if (!res.ok) {
+      commandsChecked = false; // try again later
+      return;
+    }
+    await env.DB.prepare(
+      "INSERT INTO settings (key, value) VALUES ('commands_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+      .bind(COMMANDS_VERSION)
+      .run();
+    console.log("registered slash commands, version", COMMANDS_VERSION);
+  } catch (err) {
+    commandsChecked = false;
+    console.error("ensureCommands", String(err));
+  }
 }
 
 // ---------- cleanup ----------

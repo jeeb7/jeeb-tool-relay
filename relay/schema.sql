@@ -133,3 +133,11 @@ CREATE TABLE IF NOT EXISTS thread_members (
   PRIMARY KEY (thread_id, discord_id)
 );
 CREATE INDEX IF NOT EXISTS thread_members_user ON thread_members (guild_id, discord_id);
+
+-- Each community's own extra filter words (/filter add|remove|list), on top of the relay-wide list.
+CREATE TABLE IF NOT EXISTS guild_filter_words (
+  guild_id   TEXT NOT NULL,
+  word       TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (guild_id, word)
+);
