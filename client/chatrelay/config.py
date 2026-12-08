@@ -5,6 +5,22 @@ import os
 import sys
 from dataclasses import asdict, dataclass, field
 
+from .overlay_core import (
+    DEFAULT_BUBBLES,
+    DEFAULT_ENABLED,
+    DEFAULT_MAX_BUBBLES,
+    DEFAULT_OPACITY,
+    DEFAULT_PANEL,
+    DEFAULT_REGION,
+    MAX_BUBBLES,
+    MAX_OPACITY,
+    MIN_BUBBLES,
+    MIN_OPACITY,
+    TAB_ALL,
+    clamp_region,
+    valid_tab,
+)
+
 APP_NAME = "RobloxChatRelay"
 MAX_RECENT_SCENES = 8
 
@@ -45,6 +61,15 @@ class Config:
     recent_scenes: list = field(default_factory=list)  # newest first, at most MAX_RECENT_SCENES
     relay_url: str = ""
     app_key: str = ""
+    # The on-screen overlay (a separate window above Roblox; see overlay_core.py). Off by default.
+    overlay_enabled: bool = DEFAULT_ENABLED
+    overlay_panel: bool = DEFAULT_PANEL
+    overlay_bubbles: bool = DEFAULT_BUBBLES
+    overlay_region: list = field(default_factory=lambda: list(DEFAULT_REGION))  # [x, y, w, h] of the game view
+    overlay_max_bubbles: int = DEFAULT_MAX_BUBBLES
+    overlay_opacity: float = DEFAULT_OPACITY
+    # The chat tab shown in the overlay panel and the app: "all", "server" or "lobby:<code>".
+    chat_tab: str = TAB_ALL
 
     @classmethod
     def load(cls):
@@ -71,6 +96,21 @@ class Config:
         lobbies = cfg.lobbies if isinstance(cfg.lobbies, list) else []
         lobbies = [str(c).strip().upper() for c in lobbies if isinstance(c, str)]
         cfg.lobbies = [c for c in dict.fromkeys(lobbies) if len(c) == 4 and c.isalnum() and c.isascii()][-3:]
+        cfg.chat_tab = valid_tab(cfg.chat_tab, cfg.lobbies)  # a lobby that is gone falls back to All
+        cfg.overlay_enabled = cfg.overlay_enabled is True
+        cfg.overlay_panel = cfg.overlay_panel is not False
+        cfg.overlay_bubbles = cfg.overlay_bubbles is not False
+        cfg.overlay_region = list(clamp_region(cfg.overlay_region))
+        n = cfg.overlay_max_bubbles
+        cfg.overlay_max_bubbles = (
+            min(max(n, MIN_BUBBLES), MAX_BUBBLES) if isinstance(n, int) and not isinstance(n, bool) else DEFAULT_MAX_BUBBLES
+        )
+        o = cfg.overlay_opacity
+        cfg.overlay_opacity = (
+            min(max(float(o), MIN_OPACITY), MAX_OPACITY)
+            if isinstance(o, (int, float)) and not isinstance(o, bool) and o == o
+            else DEFAULT_OPACITY
+        )
         if not isinstance(defaults, dict):
             defaults = {}
         # Values in defaults.json win, so a new build can move everyone to a new relay.

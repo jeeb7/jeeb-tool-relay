@@ -50,7 +50,7 @@ jobs:
 
       - name: Tests
         shell: bash
-        run: uv run --python 3.12 python -m unittest discover -s tests -t .
+        run: uv run --python 3.12 --with pillow python -m unittest discover -s tests -t .
 
       - name: Build (Mac)
         if: runner.os == 'macOS'
@@ -62,10 +62,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          uv run --python 3.12 --with pynput --with pyinstaller --with certifi pyinstaller --noconfirm --onedir --windowed `
+          uv run --python 3.12 --with pynput --with pyinstaller --with certifi --with pillow pyinstaller --noconfirm --onedir --windowed `
             --name "Roblox Chat Relay" `
             --add-data "chatrelay\defaults.json;chatrelay" `
             --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 `
+            --hidden-import chatrelay.overlay_win --hidden-import PIL.Image --hidden-import PIL.ImageOps `
             run.py
           Compress-Archive -Path "dist\Roblox Chat Relay" -DestinationPath "${{ matrix.asset }}"
 

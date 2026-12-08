@@ -6,8 +6,9 @@
 //   POST /lobbies        { userId, rpName }            -> { code }
 //   GET  /lobbies/:code                                -> { exists }
 //   GET  /feed?jobId=<uuid or empty>&lobbies=AB12,CD34&after=<id or empty>
-//                         -> { messages: [ { id, channel, lobby, scene, userId, name, avatarUrl, text, at } ], cursor }
+//                         -> { messages: [ { id, channel, lobby, scene, userId, name, avatarUrl, color, text, at } ], cursor }
 //   GET  /health
+//   GET/POST /profile, PUT/DELETE /profile/avatar, GET /avatar/<id>/<hash>.<ext>  (name colour + picture: see prefs.js)
 //
 // Discord account linking (see link.js):
 //   POST /link/start   { userId }        -> { code, expiresIn }
@@ -30,6 +31,7 @@
 // otherwise 404; header X-Admin-Key: <ADMIN_KEY>):
 //   POST /admin/block    { userId, reason, purge }  -> { ok, purged }  (purge: true also deletes their history)
 //   POST /admin/unblock  { userId }          -> { ok, removed }
+//   POST /admin/clear-avatar { userId }     -> { ok, removed }  (remove a custom picture)
 //   GET  /admin/blocked                      -> { blocked: [ { userId, reason, at } ] }
 //   POST /admin/filter   { add: [..], remove: [..] } -> { words, varWords }
 //   GET  /admin/filter                       -> { words, varWords }
@@ -39,6 +41,7 @@
 import { interactions, invite, linkStart, linkStatus, oauthCallback, oauthStart, refreshGuilds } from "./link.js";
 import { BOT_PERMISSIONS, SERVER_THREAD_KEEP_MS, bot, postToCommunities, syncPresence } from "./community.js";
 import { COMMANDS, COMMANDS_VERSION } from "./commands.js";
+import { clearAvatar, colorsFor, customAvatarUrl, getPrefs, handleProfile, serveAvatar } from "./prefs.js";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I
 const CODE_RE = /^[A-HJ-NP-Z2-9]{4}$/;
@@ -99,6 +102,7 @@ export default {
     const url = new URL(req.url);
     if (!commandsChecked && ctx?.waitUntil) ctx.waitUntil(ensureCommands(env));
     if (url.pathname === "/health") return json({ ok: true });
+    if (req.method === "GET" && url.pathname.startsWith("/avatar/")) return await serveAvatar(url, env);
     if (req.method === "GET" && url.pathname === "/invite") return invite(env, BOT_PERMISSIONS);
     if (req.method === "GET" && (url.pathname === "/oauth/start" || url.pathname === "/oauth/callback")) {
       try {
@@ -139,6 +143,15 @@ export default {
         return await handlePresence(req, env, deadline);
       if (req.method === "POST" && url.pathname === "/link/start")
         return await linkStart(req, env, (id) => isBlocked(env, id));
+      if (url.pathname === "/profile" || url.pathname === "/profile/avatar") {
+        const r = await handleProfile(req, url, env, {
+          json,
+          isBlocked,
+          rateStmt,
+          profile: (id) => getProfile(env, id),
+        });
+        if (r) return r;
+      }
       if (req.method === "GET" && url.pathname === "/link/status")
         return await linkStatus(url, env);
       const m = url.pathname.match(/^\/lobbies\/([A-Za-z0-9]{4})$/);
@@ -218,19 +231,21 @@ async function handleMessage(req, env, deadline) {
     else results[code] = "no such lobby";
   }
 
-  const profile = await getProfile(env, userId);
+  const [profile, prefs] = await Promise.all([getProfile(env, userId), getPrefs(env, userId)]);
   const name = webhookName(rpName, profile.username);
+  const avatarUrl = customAvatarUrl(new URL(req.url).origin, userId, prefs) ?? profile.avatarUrl;
   const payload = {
     content: scene ? `*[${escapeMd(scene)}]* ${text}` : noHeading(text, typed),
-    username: name,
-    avatar_url: profile.avatarUrl || undefined,
+    // Webhooks can't colour a name, so the chosen colour shows as a matching square in front of it.
+    username: prefs.emoji ? cut(`${prefs.emoji} ${name}`, 80) : name,
+    avatar_url: avatarUrl || undefined,
     allowed_mentions: { parse: [] },
     flags: SUPPRESS_EMBEDS,
   };
   const stored = {
     userId,
     name,
-    avatarUrl: profile.avatarUrl || null,
+    avatarUrl: avatarUrl || null,
     scene: scene || null,
     text,
   };
@@ -473,6 +488,7 @@ async function handleFeed(url, env) {
     throw err;
   }
 
+  const colors = await colorsFor(env, rows.map((r) => r.user_id));
   const messages = rows.map((r) => {
     const isLobby = r.channel.startsWith("lobby:");
     return {
@@ -483,6 +499,7 @@ async function handleFeed(url, env) {
       userId: r.user_id,
       name: r.name,
       avatarUrl: r.avatar_url || null,
+      color: colors[r.user_id] ?? null,
       text: r.text,
       at: r.created_at,
     };
@@ -524,6 +541,12 @@ async function handleAdmin(req, url, env) {
   const body = await readJson(req);
   if (!body) return json({ error: "bad json" }, 400);
 
+  if (url.pathname === "/admin/clear-avatar") {
+    const userId = String(body.userId ?? "");
+    if (!ID_RE.test(userId)) return json({ error: "bad userId" }, 400);
+    return json({ ok: true, removed: await clearAvatar(env, userId) });
+  }
+
   if (url.pathname === "/admin/block" || url.pathname === "/admin/unblock") {
     const userId = String(body.userId ?? "");
     if (!ID_RE.test(userId)) return json({ error: "bad userId" }, 400);
@@ -552,6 +575,7 @@ async function handleAdmin(req, url, env) {
         .bind(userId)
         .run();
       purged = r.meta.changes;
+      await clearAvatar(env, userId);
     }
     return json({ ok: true, purged });
   }

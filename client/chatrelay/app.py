@@ -1,5 +1,6 @@
 """The Roblox Chat Relay window."""
 
+import base64
 import collections
 import json
 import queue
@@ -11,12 +12,16 @@ import tkinter as tk
 import tkinter.font as tkfont
 import urllib.request
 import webbrowser
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from . import keys
+from . import overlay as overlay_mod
+from . import profile
+from .avatars import AvatarCache, relay_host
 from .capture import ChatCapture
 from .config import MAX_RECENT_SCENES, Config
 from .net import ssl_context
+from .overlay_core import COLOR_HEX, COLOR_KEYS, OverlayController, badge_text, name_color, readable_on_light
 from .relay import RelayClient, RelayError
 from .robloxlog import LogWatcher, RobloxState
 
@@ -101,16 +106,33 @@ def _one_line(text):
     return " ".join(str(text or "").split())
 
 
-def format_feed_line(msg):
-    """One chat-panel line for a /feed message. msg["_also"] lists lobby codes a copy also went to."""
+def feed_line_parts(msg):
+    """(before the name, the name, after the name) of a chat-panel line, so the name can be coloured.
+    msg["_also"] lists lobby codes a copy also went to."""
     name = _one_line(msg.get("name")) or "?"
     text = _one_line(msg.get("text"))
     also = "".join(f" + Lobby {c}" for c in msg.get("_also", []))
     if msg.get("channel") == "lobby":
-        return f"[Lobby {msg.get('lobby') or '?'}{also}] {name}: {text}"
+        return f"[Lobby {msg.get('lobby') or '?'}{also}] ", name, f": {text}"
     scene = _one_line(msg.get("scene"))
     prefix = f"*[{scene}]* " if scene else ""
-    return f"[Server{also}] {prefix}{name}: {text}"
+    return f"[Server{also}] {prefix}", name, f": {text}"
+
+
+def format_feed_line(msg):
+    """One chat-panel line for a /feed message."""
+    return "".join(feed_line_parts(msg))
+
+
+def fold_copy(original, copy):
+    """Records on the shown message where a copy of the same post also went (one post sent to the
+    server and lobbies comes back once per place)."""
+    if copy.get("channel") == "lobby" and copy.get("lobby"):
+        also = original.setdefault("_also", [])
+        if copy.get("lobby") not in also and copy.get("lobby") != original.get("lobby"):
+            also.append(copy.get("lobby"))
+    elif copy.get("channel") != "lobby" and original.get("channel") == "lobby":
+        original["_server"] = True
 
 
 def is_other_scene(msg, my_scene):
@@ -143,6 +165,9 @@ class App:
         self.send_queue = queue.Queue()
         self.keys_ok = None
         self.key_stats = ""
+        self.profile = {"color": "", "avatarUrl": None, "custom": False, "loaded_for": None}
+        self._profile_busy = False
+        self._preview_image = None  # keep a reference, or Tk frees the picture
 
         # Chat feed. The poller thread reads _poll_target and _last_activity; only the Tk thread writes the target.
         self.chat_msgs = collections.deque(maxlen=MAX_CHAT_LINES)
@@ -157,6 +182,26 @@ class App:
         root.title("Roblox Chat Relay")
         root.resizable(False, False)
         self._build()
+
+        # The overlay: our own click-through window above Roblox (never touches Roblox itself).
+        self.avatars = AvatarCache(
+            deliver=lambda u, b: self.ui_queue.put(lambda: self._avatar_arrived(u, b)),
+            extra_hosts=[relay_host(self.cfg.relay_url)],  # custom pictures are served by the relay
+        )
+        self.overlay = OverlayController(
+            cfg=self.cfg,
+            save_cfg=self.cfg.save,
+            schedule=root.after,
+            backend_factory=lambda: overlay_mod.make_backend(root),
+            avatars=self.avatars,
+            is_copy=is_copy_of,
+            line_filter=lambda m: self.show_other_var.get() or not is_other_scene(m, self.cfg.scene),
+            on_status=self._overlay_status,
+            on_tabs=self._on_tabs,
+        )
+        self._sync_overlay_ui()
+        self._sync_tab_buttons()
+        root.protocol("WM_DELETE_WINDOW", self._quit)
         self._refresh()
 
         if not self.cfg.seen_notice:
@@ -170,6 +215,9 @@ class App:
         threading.Thread(target=self._sender, daemon=True).start()
         threading.Thread(target=self._poller, daemon=True).start()
         root.after(25, self._pump)
+        if self.cfg.overlay_enabled:
+            # Our own window is in front at launch, so creating the overlay windows can't take focus from Roblox.
+            root.after(800, self._overlay_on_at_launch)
 
     # ---------- layout ----------
 
@@ -220,7 +268,11 @@ class App:
 
         ttk.Separator(f).grid(row=11, column=0, columnspan=3, sticky="ew", pady=6)
 
-        ttk.Label(f, text="Chat").grid(row=12, column=0, sticky="w", **pad)
+        # Chat tabs: All / Server / one per lobby (the same choice as the overlay panel's tabs).
+        self.tab_bar = ttk.Frame(f)
+        self.tab_bar.grid(row=12, column=0, columnspan=2, sticky="w", **pad)
+        self.tab_var = tk.StringVar(value=self.cfg.chat_tab)
+        self._tab_buttons_key = None
         self.show_other_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             f, text="Show other scenes", variable=self.show_other_var, command=self._render_chat
@@ -237,16 +289,103 @@ class App:
         scroll.grid(row=0, column=1, sticky="ns")
         self.chat.tag_configure("other", foreground="#999")
         self.chat.tag_configure("mine", font=self.bold_font)
+        self._name_tags = set()
 
-        ttk.Separator(f).grid(row=14, column=0, columnspan=3, sticky="ew", pady=6)
+        self._build_overlay_ui(f, row=14, pad=pad)
+
+        ttk.Separator(f).grid(row=18, column=0, columnspan=3, sticky="ew", pady=6)
         self.last_label = ttk.Label(f, text="", width=56, wraplength=440)
-        self.last_label.grid(row=15, column=0, columnspan=3, sticky="w", **pad)
+        self.last_label.grid(row=19, column=0, columnspan=3, sticky="w", **pad)
 
-        ttk.Separator(f).grid(row=16, column=0, columnspan=3, sticky="ew", pady=6)
+        ttk.Separator(f).grid(row=20, column=0, columnspan=3, sticky="ew", pady=6)
         self.discord_label = ttk.Label(f, text="Discord: not linked", wraplength=330)
-        self.discord_label.grid(row=17, column=0, columnspan=2, sticky="w", **pad)
+        self.discord_label.grid(row=21, column=0, columnspan=2, sticky="w", **pad)
         self.link_btn = ttk.Button(f, text="Link Discord", command=self._link_discord, width=12)
-        self.link_btn.grid(row=17, column=2, sticky="e", **pad)
+        self.link_btn.grid(row=21, column=2, sticky="e", **pad)
+
+        self._build_profile_ui(f, row=22, pad=pad)
+
+    def _build_profile_ui(self, f, row, pad):
+        """Name colour and picture (saved on the relay, shown in Discord, the app and the overlay)."""
+        ttk.Separator(f).grid(row=row, column=0, columnspan=3, sticky="ew", pady=6)
+        colour_row = ttk.Frame(f)
+        colour_row.grid(row=row + 1, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Label(colour_row, text="Name colour").grid(row=0, column=0, padx=(0, 8))
+        self.swatches = {}
+        for i, key in enumerate(COLOR_KEYS):
+            c = tk.Canvas(colour_row, width=22, height=22, highlightthickness=0, bd=0, cursor="hand2", takefocus=0)
+            c.create_rectangle(3, 3, 20, 20, fill=COLOR_HEX[key], outline="#888888", width=1, tags=("box",))
+            c.bind("<Button-1>", lambda e, k=key: self._pick_color(k))
+            c.grid(row=0, column=1 + i, padx=1)
+            self.swatches[key] = c
+        ttk.Button(colour_row, text="Default", command=lambda: self._pick_color(""), width=8).grid(
+            row=0, column=1 + len(COLOR_KEYS), padx=(8, 0)
+        )
+
+        pic_row = ttk.Frame(f)
+        pic_row.grid(row=row + 2, column=0, columnspan=3, sticky="w", **pad)
+        self._blank_picture = tk.PhotoImage(width=48, height=48)
+        self.picture_label = tk.Label(pic_row, image=self._blank_picture, width=48, height=48, bd=0, takefocus=0)
+        self.picture_label.grid(row=0, column=0, rowspan=2, padx=(0, 8))
+        self.set_picture_btn = ttk.Button(pic_row, text="Set picture…", command=self._set_picture, width=13)
+        self.set_picture_btn.grid(row=0, column=1, padx=(0, 4), sticky="w")
+        self.roblox_picture_btn = ttk.Button(pic_row, text="Use Roblox picture", command=self._use_roblox_picture, width=17)
+        self.roblox_picture_btn.grid(row=0, column=2, sticky="w")
+        self.profile_label = ttk.Label(pic_row, text=profile.COLOR_NOTE, foreground="#666", wraplength=360)
+        self.profile_label.grid(row=1, column=1, columnspan=2, sticky="w", pady=(2, 0))
+        self._show_swatch_choice()
+
+    def _build_overlay_ui(self, f, row, pad):
+        """Overlay controls. The overlay itself never takes clicks, so it is adjusted from here."""
+        ttk.Separator(f).grid(row=row, column=0, columnspan=3, sticky="ew", pady=6)
+        bar = ttk.Frame(f)
+        bar.grid(row=row + 1, column=0, columnspan=3, sticky="w", **pad)
+        self.overlay_btn = ttk.Button(bar, text="Show overlay", command=self._toggle_overlay, width=13)
+        self.overlay_btn.grid(row=0, column=0, padx=(0, 8))
+        self.overlay_panel_var = tk.BooleanVar(value=self.cfg.overlay_panel)
+        ttk.Checkbutton(
+            bar, text="Chat panel", variable=self.overlay_panel_var,
+            command=lambda: self.overlay.set_panel_on(self.overlay_panel_var.get()),
+        ).grid(row=0, column=1, padx=4)
+        self.overlay_bubbles_var = tk.BooleanVar(value=self.cfg.overlay_bubbles)
+        ttk.Checkbutton(
+            bar, text="Bubbles", variable=self.overlay_bubbles_var,
+            command=lambda: self.overlay.set_bubbles_on(self.overlay_bubbles_var.get()),
+        ).grid(row=0, column=2, padx=4)
+        self.overlay_edit_btn = ttk.Button(bar, text="Adjust panel", command=self._toggle_overlay_edit, width=12)
+        self.overlay_edit_btn.grid(row=0, column=3, padx=(8, 0))
+
+        self.overlay_label = ttk.Label(
+            f, text="Overlay: off (a separate window over Roblox; it never touches the game)",
+            foreground="#666", wraplength=440,
+        )
+        self.overlay_label.grid(row=row + 2, column=0, columnspan=3, sticky="w", **pad)
+
+        holder = ttk.Frame(f)
+        holder.grid(row=row + 3, column=0, columnspan=3, sticky="w", **pad)
+        adj = ttk.Frame(holder)
+        self.overlay_adjust = adj
+        adj.grid(row=0, column=0, sticky="w", pady=(0, 4))
+        ttk.Label(
+            holder,
+            text="The chat panel covers Roblox's own chat, including Roblox safety and moderation messages: "
+            "untick Chat panel to read them. The overlay also shows up in streams and screen shares.",
+            foreground="#666", wraplength=440,
+        ).grid(row=1, column=0, sticky="w")
+        buttons = [
+            ("◀", lambda: self.overlay.nudge(-1, 0)),
+            ("▶", lambda: self.overlay.nudge(1, 0)),
+            ("▲", lambda: self.overlay.nudge(0, -1)),
+            ("▼", lambda: self.overlay.nudge(0, 1)),
+            ("Wider", lambda: self.overlay.grow(1, 0)),
+            ("Narrower", lambda: self.overlay.grow(-1, 0)),
+            ("Taller", lambda: self.overlay.grow(0, 1)),
+            ("Shorter", lambda: self.overlay.grow(0, -1)),
+            ("Reset", lambda: self.overlay.reset_region()),
+        ]
+        for i, (text, cmd) in enumerate(buttons):
+            ttk.Button(adj, text=text, command=cmd, width=3 if len(text) == 1 else 8).grid(row=0, column=i, padx=1)
+        adj.grid_remove()
 
     def _refresh(self):
         s = self.state
@@ -282,6 +421,8 @@ class App:
             if selected in self.cfg.lobbies:
                 self.lobby_list.selection_set(self.cfg.lobbies.index(selected))
             self._shown_lobbies = list(self.cfg.lobbies)
+            self.overlay.set_lobbies(self.cfg.lobbies)  # one chat tab per lobby
+            self._sync_tab_buttons()
 
         target = poll_target(s, self.cfg.lobbies, self.cfg.paused)
         if target != self._poll_target:
@@ -293,9 +434,62 @@ class App:
                 self.chat_msgs.clear()
                 self.chat_ids.clear()
                 self._render_chat()
+                self.overlay.reset()
 
     def _status(self, text, error=False):
         self.last_label.config(text=text, foreground="#b00" if error else "")
+
+    # ---------- overlay ----------
+
+    def _overlay_status(self, text, error=False):
+        self.overlay_label.config(text=text, foreground="#b00" if error else "#666")
+        if error:
+            self._status(text, error=True)
+        self._sync_overlay_ui()
+
+    def _sync_overlay_ui(self):
+        ov = getattr(self, "overlay", None)
+        on = bool(ov and ov.enabled)
+        editing = bool(ov and ov.edit_mode)
+        self.overlay_btn.config(text="Hide overlay" if on else "Show overlay")
+        self.overlay_edit_btn.config(text="Done" if editing else "Adjust panel")
+        if editing:
+            self.overlay_adjust.grid()
+        else:
+            self.overlay_adjust.grid_remove()
+
+    def _toggle_overlay(self):
+        self.overlay.set_enabled(not self.overlay.enabled)
+        self._sync_overlay_ui()
+
+    def _overlay_on_at_launch(self):
+        if not self.cfg.overlay_enabled or self.overlay.enabled:
+            return
+        if not overlay_mod.app_in_front():
+            # Windows: creating the overlay windows while Roblox is in front could take focus from it.
+            # Wait until this window is in front again (or the player clicks Show overlay).
+            self.overlay_label.config(text="Overlay: starts when this window is in front", foreground="#666")
+            self.root.after(1000, self._overlay_on_at_launch)
+            return
+        self.overlay.set_enabled(True)
+        self._sync_overlay_ui()
+
+    def _toggle_overlay_edit(self):
+        if self.overlay.edit_mode:
+            self.overlay.set_edit(False)
+        else:
+            if not self.overlay.enabled and not self.overlay.set_enabled(True):
+                self._sync_overlay_ui()
+                return
+            self.overlay.set_edit(True)
+        self._sync_overlay_ui()
+
+    def _quit(self):
+        try:
+            self.overlay.shutdown()
+        except Exception:
+            pass
+        self.root.destroy()
 
     # ---------- events ----------
 
@@ -340,8 +534,12 @@ class App:
             self._permission_help()
             return
         if self.cfg.paused:
+            self.overlay.set_typing(False)
             return
         text = self.capture.feed(ev)
+        # The overlay's chat panel steps aside while the Roblox chat box is open (opened with "/" or by
+        # a click on the panel's spot; a click elsewhere, Enter or Esc closes it).
+        self.overlay.on_key(ev)
         if text:
             self._queue_send(text)
 
@@ -353,6 +551,7 @@ class App:
             self._run_bg(lambda: _lookup_username(s.user_id), self._got_username)
             uid = s.user_id
             self._run_bg(lambda: self.relay.link_status(user_id=uid), self._got_link_status)
+            self._load_profile(uid)
 
     def _got_username(self, name):
         self.username = name or ""
@@ -373,6 +572,7 @@ class App:
     def _toggle_pause(self):
         self.cfg.paused = not self.cfg.paused
         self.capture.feed(("cancel",))
+        self.overlay.set_typing(False)
         self.cfg.save()
         self._refresh()
 
@@ -387,7 +587,7 @@ class App:
         self.scene_var.set(scene)
         self.scene_box.config(values=self._scene_choices())
         self._refresh()
-        self._render_chat()  # greying depends on my scene
+        self._render_chat()  # greying depends on my scene (also refreshes the overlay panel)
         self._status(f"Scene set: {scene}" if scene else "Scene cleared.")
 
     def _save_rp(self):
@@ -660,16 +860,22 @@ class App:
             recent = list(self.chat_msgs)[-20:]
             original = next((o for o in reversed(recent) if is_copy_of(m, o)), None)
             if original is not None:
-                if m.get("channel") == "lobby" and m.get("lobby"):
-                    original.setdefault("_also", []).append(m.get("lobby"))
+                fold_copy(original, m)
                 continue
             self.chat_msgs.append(m)
             new.append(m)
         if new:
             self._append_chat(new)
+        # Not from _append_chat: _render_chat replays everything through it, which would re-bubble history.
+        if reset:
+            self.overlay.load_history(list(self.chat_msgs))
+        else:
+            self.overlay.on_new(new)
 
     def _chat_line(self, m):
-        """The line and its tags, or None when hidden by "Show other scenes"."""
+        """The line as (text, tags) pieces, or None when hidden by the chat tab or "Show other scenes"."""
+        if not self.overlay.tabs.shows(m):
+            return None
         other = is_other_scene(m, self.cfg.scene)
         if other and not self.show_other_var.get():
             return None
@@ -678,17 +884,26 @@ class App:
             tags.append("other")
         if is_mine(m, self.state.user_id):
             tags.append("mine")
-        return format_feed_line(m), tuple(tags)
+        before, name, after = feed_line_parts(m)
+        return [(before, tuple(tags)), (name, (*tags, self._name_tag(name_color(m)))), (after, tuple(tags))]
+
+    def _name_tag(self, hex_color):
+        tag = "name" + hex_color.lstrip("#")
+        if tag not in self._name_tags:
+            self._name_tags.add(tag)
+            self.chat.tag_configure(tag, foreground=readable_on_light(hex_color))
+        return tag
 
     def _append_chat(self, msgs):
         at_bottom = self.chat.yview()[1] >= 0.999
         self.chat.configure(state="normal")
         for m in msgs:
-            line = self._chat_line(m)
-            if line:
+            pieces = self._chat_line(m)
+            if pieces:
                 if self.chat.index("end-1c") != "1.0":
                     self.chat.insert("end", "\n")
-                self.chat.insert("end", *line)
+                for text, tags in pieces:
+                    self.chat.insert("end", text, tags)
         lines = int(self.chat.index("end-1c").split(".")[0])
         if lines > MAX_CHAT_LINES:
             self.chat.delete("1.0", f"{lines - MAX_CHAT_LINES + 1}.0")
@@ -702,6 +917,165 @@ class App:
         self.chat.configure(state="disabled")
         self._append_chat(list(self.chat_msgs))
         self.chat.see("end")
+        self.overlay.refresh_panel(list(self.chat_msgs))
+
+    # ---------- chat tabs ----------
+
+    def _on_tabs(self, selection_changed):
+        """The overlay's tab state changed (a click on a tab pill, new unread messages, a lobby gone)."""
+        self._sync_tab_buttons()
+        if selection_changed:
+            self._render_chat()
+
+    def _sync_tab_buttons(self):
+        ov = getattr(self, "overlay", None)
+        if ov is None:
+            return
+        items = ov.tabs.items()
+        self.tab_var.set(ov.tabs.selected)
+        key = tuple(items)
+        if key == self._tab_buttons_key:
+            return
+        self._tab_buttons_key = key
+        for w in self.tab_bar.winfo_children():
+            w.destroy()
+        ttk.Label(self.tab_bar, text="Chat").grid(row=0, column=0, padx=(0, 6))
+        for i, (tab, label, unread, _sel) in enumerate(items):
+            text = f"{label} ({badge_text(unread)})" if unread else label
+            ttk.Radiobutton(
+                self.tab_bar, text=text, value=tab, variable=self.tab_var, style="Toolbutton",
+                command=lambda t=tab: self._pick_tab(t),
+            ).grid(row=0, column=1 + i, padx=1)
+
+    def _pick_tab(self, tab):
+        if not self.overlay.select_tab(tab):
+            self._sync_tab_buttons()
+
+    # ---------- profile: name colour and picture ----------
+
+    def _load_profile(self, uid):
+        self._run_bg(lambda: self.relay.get_profile(user_id=uid), lambda r: self._got_profile(uid, r))
+
+    def _got_profile(self, uid, result):
+        if uid != self.state.user_id:
+            return
+        if isinstance(result, Exception):
+            self._profile_status(f"Couldn't load your profile: {result}", error=True)
+            return
+        self.profile.update(result, loaded_for=uid)
+        self._show_swatch_choice()
+        self._show_profile_picture()
+
+    def _profile_status(self, text, error=False):
+        self.profile_label.config(text=text, foreground="#b00" if error else "#666")
+
+    def _profile_user(self, action):
+        uid = self.state.user_id
+        if not uid:
+            self._profile_status(f"Open Roblox and join a game first, so we know whose {action} to change.", error=True)
+            return None
+        if self._profile_busy:
+            self._profile_status("One moment, still saving…")
+            return None
+        return uid
+
+    def _show_swatch_choice(self):
+        chosen = self.profile.get("color") or ""
+        for key, c in self.swatches.items():
+            on = key == chosen
+            c.itemconfigure("box", outline="#111111" if on else "#888888", width=3 if on else 1)
+
+    def _pick_color(self, key):
+        uid = self._profile_user("colour")
+        if uid is None:
+            return
+        self._profile_busy = True
+        self._profile_status("Saving colour…")
+        self._run_bg(lambda: self.relay.set_color(user_id=uid, color=key), lambda r: self._color_saved(key, r))
+
+    def _color_saved(self, key, result):
+        self._profile_busy = False
+        if isinstance(result, Exception):
+            self._profile_status(profile.friendly_error(result, "Saving the colour"), error=True)
+            return
+        saved = result.get("color") if isinstance(result.get("color"), str) else key
+        self.profile["color"] = saved
+        self._show_swatch_choice()
+        if saved:
+            self._profile_status(f"Colour saved: {profile.color_label(saved)}. {profile.COLOR_NOTE}")
+        else:
+            self._profile_status("Colour saved: Roblox's default colour for your username.")
+
+    def _set_picture(self):
+        uid = self._profile_user("picture")
+        if uid is None:
+            return
+        if not profile.pillow_available():
+            messagebox.showinfo("Set picture", profile.NO_PILLOW, parent=self.root)
+            return
+        path = filedialog.askopenfilename(parent=self.root, title="Choose a picture", filetypes=profile.PICTURE_TYPES)
+        if not path:
+            return
+        self._profile_busy = True
+        self._profile_status("Uploading picture…")
+
+        def work():
+            png = profile.prepare_avatar(path)  # PictureError: shown as it is
+            return png, self.relay.upload_avatar(user_id=uid, image=png)
+
+        self._run_bg(work, self._picture_uploaded)
+
+    def _picture_uploaded(self, result):
+        self._profile_busy = False
+        if isinstance(result, profile.PictureError):
+            self._profile_status(str(result), error=True)
+            return
+        if isinstance(result, Exception):
+            self._profile_status(profile.friendly_error(result, "Uploading the picture"), error=True)
+            return
+        png, url = result
+        self.profile.update(avatarUrl=url, custom=True)
+        self._show_picture_bytes(png)
+        self._profile_status(profile.PICTURE_SAVED)
+
+    def _use_roblox_picture(self):
+        uid = self._profile_user("picture")
+        if uid is None:
+            return
+        self._profile_busy = True
+        self._profile_status("Switching back to your Roblox picture…")
+        self._run_bg(lambda: self.relay.delete_avatar(user_id=uid), lambda r: self._picture_cleared(uid, r))
+
+    def _picture_cleared(self, uid, result):
+        self._profile_busy = False
+        if isinstance(result, Exception):
+            self._profile_status(profile.friendly_error(result, "Switching back"), error=True)
+            return
+        self.profile.update(custom=False)
+        self._profile_status("Back to your Roblox picture — Discord shows it on your next message.")
+        self._load_profile(uid)  # for the Roblox picture's address
+
+    def _show_profile_picture(self):
+        url = self.profile.get("avatarUrl")
+        png = self.avatars.get(url) if url else None  # None: it arrives later through _avatar_arrived
+        if png:
+            self._show_picture_bytes(png)
+
+    def _avatar_arrived(self, url, png):
+        self.overlay.on_avatar(url, png)
+        if url and url == self.profile.get("avatarUrl"):
+            self._show_picture_bytes(png)
+
+    def _show_picture_bytes(self, png):
+        try:
+            img = tk.PhotoImage(master=self.root, data=base64.b64encode(png).decode("ascii"))
+        except tk.TclError:
+            return
+        factor = max(1, round(max(img.width(), img.height()) / 48))
+        if factor > 1:
+            img = img.subsample(factor)
+        self._preview_image = img
+        self.picture_label.config(image=img)
 
     # ---------- helpers ----------
 

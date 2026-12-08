@@ -11,6 +11,7 @@ Events fed in:
     ("word_backspace",)  Option/Ctrl + Backspace
     ("cancel",)          anything that makes the typed text unreliable: Roblox lost focus,
                          a mouse click, a Cmd/Ctrl shortcut such as paste, arrow keys
+    ("cancel", "click", x, y)  a mouse click, with its screen position (used by the overlay only)
 
 Pressing that key opens Roblox's chat box. Everything typed after that, up to Enter, is the message.
 Nothing typed outside the chat box is kept.

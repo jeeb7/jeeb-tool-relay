@@ -10,11 +10,13 @@ set -e
 cd "$(dirname "$0")"
 IDENTITY="${SIGN_IDENTITY:-}"  # optional: SIGN_IDENTITY="Your Cert" ./build_mac.sh
 
-uv run --python 3.12 --with pyinstaller --with certifi --with pyobjc-framework-Quartz --with pyobjc-framework-Cocoa \
+uv run --python 3.12 --with pyinstaller --with certifi --with pillow --with pyobjc-framework-Quartz --with pyobjc-framework-Cocoa \
   pyinstaller --noconfirm --windowed --name "Roblox Chat Relay" \
   --osx-bundle-identifier com.robloxchatrelay.app \
   --add-data "chatrelay/defaults.json:chatrelay" \
   --hidden-import Quartz --hidden-import AppKit \
+  --hidden-import Foundation --hidden-import objc --hidden-import chatrelay.overlay_mac \
+  --hidden-import PIL.Image --hidden-import PIL.ImageOps \
   run.py
 
 APP="dist/Roblox Chat Relay.app"

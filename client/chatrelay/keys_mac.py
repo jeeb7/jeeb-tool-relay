@@ -113,7 +113,13 @@ def run(queue):
             queue.put(("cancel",))  # we may have missed keys while disabled
             return event
         if etype in (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventRightMouseDown):
-            queue.put(("cancel",))
+            # Where the click was (global screen points, from our own listen-only tap), so the overlay
+            # can tell a click on Roblox's chat bar under its panel from a click anywhere else.
+            try:
+                loc = Quartz.CGEventGetLocation(event)
+                queue.put(("cancel", "click", float(loc.x), float(loc.y)))
+            except Exception:
+                queue.put(("cancel",))
             return event
         if etype != Quartz.kCGEventKeyDown:
             return event

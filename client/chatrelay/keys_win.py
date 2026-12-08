@@ -132,9 +132,11 @@ def run(queue):
     def on_release(key):
         held.discard(key)
 
-    def on_click(x, y, button, pressed):
+    def on_click(x, y, button, pressed, *_):
         if pressed:
-            queue.put(("cancel",))
+            # The position (physical pixels) lets the overlay tell a click on Roblox's chat bar under
+            # its panel from a click anywhere else.
+            queue.put(("cancel", "click", x, y))
 
     keyboard.Listener(on_press=on_press, on_release=on_release).start()
     mouse.Listener(on_click=on_click).start()

@@ -15,7 +15,7 @@ except ImportError:
     # Some Pythons (e.g. Homebrew's without python-tk) have no Tk. The logic tested here never opens
     # a window, so stand-in modules are enough to import app.py.
     _tk = types.ModuleType("tkinter")
-    for _name in ("font", "messagebox", "ttk"):
+    for _name in ("font", "filedialog", "messagebox", "ttk"):
         _sub = types.ModuleType("tkinter." + _name)
         setattr(_tk, _name, _sub)
         sys.modules["tkinter." + _name] = _sub
@@ -120,6 +120,71 @@ class ConfigTests(unittest.TestCase):
                 cfg = config.Config.load()
                 self.assertEqual(cfg.scene, "")
                 self.assertEqual(cfg.recent_scenes, ["a"] + [f"s{i}" for i in range(7)])
+
+    def _load_with(self, data):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.json")
+            with open(path, "w") as f:
+                json.dump(data, f)
+            with mock.patch.object(config, "config_path", return_value=path), mock.patch.object(
+                config, "load_defaults", return_value={}
+            ):
+                return config.Config.load()
+
+    def test_overlay_defaults(self):
+        cfg = self._load_with({})
+        self.assertFalse(cfg.overlay_enabled)
+        self.assertTrue(cfg.overlay_panel)
+        self.assertTrue(cfg.overlay_bubbles)
+        self.assertEqual(cfg.overlay_region, [0.005, 0.07, 0.30, 0.33])
+        self.assertEqual(cfg.overlay_max_bubbles, 3)
+        self.assertEqual(cfg.overlay_opacity, 0.85)
+
+    def test_overlay_fields_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.json")
+            with mock.patch.object(config, "config_path", return_value=path), mock.patch.object(
+                config, "load_defaults", return_value={}
+            ):
+                cfg = config.Config.load()
+                cfg.overlay_enabled, cfg.overlay_panel, cfg.overlay_bubbles = True, False, False
+                cfg.overlay_region = [0.1, 0.2, 0.25, 0.4]
+                cfg.overlay_max_bubbles, cfg.overlay_opacity = 6, 0.5
+                cfg.save()
+                again = config.Config.load()
+        self.assertEqual(
+            (again.overlay_enabled, again.overlay_panel, again.overlay_bubbles, again.overlay_region,
+             again.overlay_max_bubbles, again.overlay_opacity),
+            (True, False, False, [0.1, 0.2, 0.25, 0.4], 6, 0.5),
+        )
+
+    def test_overlay_bad_values(self):
+        cfg = self._load_with(
+            {
+                "overlay_enabled": "yes",
+                "overlay_panel": 0,
+                "overlay_bubbles": None,
+                "overlay_region": "top-left",
+                "overlay_max_bubbles": 99,
+                "overlay_opacity": "x",
+            }
+        )
+        self.assertFalse(cfg.overlay_enabled)
+        self.assertTrue(cfg.overlay_panel)
+        self.assertTrue(cfg.overlay_bubbles)
+        self.assertEqual(cfg.overlay_region, [0.005, 0.07, 0.30, 0.33])
+        self.assertEqual(cfg.overlay_max_bubbles, 6)
+        self.assertEqual(cfg.overlay_opacity, 0.85)
+
+        cfg = self._load_with({"overlay_region": [2, -1, 5, 0.01], "overlay_max_bubbles": True, "overlay_opacity": 0.1})
+        self.assertEqual(cfg.overlay_region, [0.2, 0.0, 0.8, 0.1])
+        self.assertEqual(cfg.overlay_max_bubbles, 3)
+        self.assertEqual(cfg.overlay_opacity, 0.3)
+
+        cfg = self._load_with({"overlay_region": [True, 0.1, 0.2, 0.2], "overlay_max_bubbles": 0, "overlay_opacity": True})
+        self.assertEqual(cfg.overlay_region, [0.005, 0.07, 0.30, 0.33])
+        self.assertEqual(cfg.overlay_max_bubbles, 1)
+        self.assertEqual(cfg.overlay_opacity, 0.85)
 
 
 class _Reply(io.BytesIO):

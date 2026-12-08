@@ -39,6 +39,14 @@ your Roblox chat ─► Chat Relay app ─► relay (Cloudflare) ─► private 
 4. **New lobby** gives you a code to share; friends type it in **Join**. Your messages then also go to
    the lobby's thread. **Leave** removes you from it.
 5. **Pause** stops everything instantly.
+6. **Name colour:** pick one of Roblox's 8 chat colours, or **Default** (the colour Roblox itself gives
+   your username). It colours your name in the app and the overlay; in Discord it shows as a coloured
+   square before your name.
+7. **Picture:** **Set picture…** uploads your own picture (PNG, JPEG, GIF or WebP; the app crops it
+   square and shrinks it to 128×128 first). **Use Roblox picture** goes back to your Roblox headshot.
+   Discord shows the change on your next message.
+8. **Chat tabs:** above the chat list, pick **All**, **Server** or one of your lobbies to see just that
+   chat. A number shows how many new messages a tab you aren't looking at got.
 
 What the app reads: only your own keystrokes, only while Roblox is the front window, only from `/` to Enter.
 It reads your Roblox user and server ID from Roblox's own log files. It never touches the game itself.
@@ -53,6 +61,54 @@ It reads your Roblox user and server ID from Roblox's own log files. It never to
 Other commands: **/status**, **/remove** (stop posting here), **/link** and **/unlink** (players).
 Each Roblox server and lobby gets a **private thread**: members only see the threads for the
 servers and lobbies they're in. Moderators with *Manage Threads* see all of them.
+
+## Overlay (optional, off by default)
+
+**What it is:** a separate see-through window from the Chat Relay app that floats above Roblox, like a
+sticky note on your screen. It shows a chat panel where Roblox's own chat sits, and Roblox-style bubbles
+(picture, name, message) at the bottom-right for new messages from your server and lobbies. It never
+touches, reads or changes Roblox: it only asks your computer where the Roblox window is and whether
+it's in front. It never takes your mouse clicks or typing. It's off until you click **Show overlay**.
+
+**Using it:**
+1. **Hide Roblox's own chat.** Click the chat (speech-bubble) icon in Roblox's top bar. Our panel then
+   takes that spot. Pressing `/` still opens Roblox's chat box so you can type; our panel hides itself
+   while you type so you can see the box, and comes back after Enter or Esc. Clicking Roblox's chat bar
+   under the panel also hides it; clicking anywhere else in the game brings it back. (Only messages
+   started with `/` are relayed, see Limits.)
+2. **Moving the panel.** If it doesn't line up with Roblox's chat in a game, click **Adjust panel**.
+   The panel gets a yellow outline over Roblox; use the arrow, Wider/Narrower and Taller/Shorter
+   buttons, then **Done**. Do this with Roblox in a window, not fullscreen; the position is stored
+   relative to the window size, so it carries over to fullscreen.
+3. **Tabs:** the panel has the same All / Server / Lobby tabs as the app, at its top. Click one to switch
+   (the click still goes through to Roblox, but it isn't on Roblox's chat bar so it doesn't open the chat
+   box). Names are in each player's chat colour. The panel's dark background fades out after about
+   10 seconds without new messages; the text stays.
+4. **Bubbles** fade after about 15 seconds, like Roblox's own (at most 3 at a time by default). Each carries a blue "Chat Relay" tag so it's clear
+   they come from this app, not from Roblox. Links in messages show as `[link]`, and a name that
+   pretends to be Roblox, a moderator or "System" is replaced by the sender's real Roblox username. Untick **Bubbles** or **Chat panel** to turn either off.
+5. **When it's visible:** only while Roblox is the window in front. It disappears when you switch apps
+   or minimise Roblox.
+6. **Fullscreen:** on Windows, Roblox's normal fullscreen (F11 / the in-game setting) should work; if
+   the overlay doesn't show, use windowed or maximised. On a Mac, fullscreen isn't tested yet; if the
+   overlay doesn't appear, use a maximised window. (Adjust panel works while Roblox is fullscreen on a
+   Mac: the outline is drawn where Roblox's window was last seen.)
+7. **Roblox messages under the panel:** the panel can cover Roblox's own messages, including moderation
+   or system notices. Untick **Chat panel** whenever you need to read Roblox's chat.
+8. **No hotkey yet:** toggle it from the app window.
+9. **Streaming:** the overlay is a real window on your screen, so it shows up if you stream or
+   screen-share your whole display, including other players' lobby messages, names and pictures.
+   Click **Hide overlay** (or untick Chat panel and Bubbles) before you stream.
+
+**Staying safe:**
+- Don't post or advertise the app, its Discord, or lobby codes inside Roblox games or Roblox chat.
+  Roblox's rules ban sending people off-platform. Keep to Roblox's chat rules in the relay too.
+- The honest line: it's a separate see-through window on top of Roblox, similar to Discord's newer
+  overlay. It doesn't inject into, read from or change Roblox, which is what Roblox's anti-cheat
+  targets. Roblox hasn't said anything about overlay windows either way, so we can't guarantee
+  anything. It is not "Roblox-approved" or "ban-proof".
+- If a Roblox update ever shows a warning about third-party software while the overlay is on, turn
+  the overlay off and report it.
 
 ## Limits
 
@@ -103,5 +159,19 @@ cd client && uv run --python 3.12 --with pyobjc-framework-Quartz --with pyobjc-f
 cd relay && python3 test/test_relay.py        # relay tests (local, fake Discord)
 cd relay && node test/test_link.mjs && node test/test_community.mjs
 ```
+
+Overlay code: `client/chatrelay/overlay_core.py` (all decisions, unit-tested), `overlay_mac.py` (NSPanel),
+`overlay_win.py` (Tk + user32), `avatars.py` (headshots, Roblox hosts and the relay's own host only, PNG only,
+memory only), `profile.py` (name colour, picture crop/resize with Pillow).
+Manual checks before a release (can't be automated):
+- Mac: with Roblox windowed and in front, the panel and bubbles appear and follow moves/resizes;
+  switching apps or minimising hides them; the keys debug log still says "roblox key" with the overlay
+  up; `/` hides the panel and Enter brings it back; clicking Roblox's chat bar under the panel hides
+  it and clicking the game brings it back; fullscreen Space and a second display (untested).
+- Windows: windowed and F11 fullscreen at 100% and 150% scaling; clicks pass through; nothing in
+  Alt+Tab or the taskbar; Roblox stays the foreground window (key capture still counts keys); the
+  Roblox window class is `WINDOWSCLIENT`. With overlay_enabled saved, start the app and Alt+Tab to
+  Roblox within a second: the overlay must wait ("starts when this window is in front") and Roblox
+  must keep focus. At 150% scaling, a click on Roblox's chat bar under the panel hides the panel.
 
 Not affiliated with Roblox Corporation or Discord.

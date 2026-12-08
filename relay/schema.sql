@@ -141,3 +141,13 @@ CREATE TABLE IF NOT EXISTS guild_filter_words (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (guild_id, word)
 );
+
+-- Each player's name colour (a key from NAME_COLORS in prefs.js, '' = default) and optional custom picture.
+CREATE TABLE IF NOT EXISTS user_prefs (
+  user_id     TEXT PRIMARY KEY,
+  color       TEXT NOT NULL DEFAULT '',
+  avatar      BLOB,
+  avatar_hash TEXT,
+  avatar_ext  TEXT,
+  updated_at  INTEGER NOT NULL
+);

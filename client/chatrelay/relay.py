@@ -20,17 +20,17 @@ class RelayClient:
         self.base_url = base_url.rstrip("/")
         self.app_key = app_key
 
-    def _call(self, method, path, body=None):
+    def _call(self, method, path, body=None, raw=None, content_type="application/json"):
         if not self.base_url:
             raise RelayError("No relay address set")
         try:
-            data = json.dumps(body).encode() if body is not None else None
+            data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
             req = urllib.request.Request(
                 self.base_url + path,
                 data=data,
                 method=method,
                 headers={
-                    "content-type": "application/json",
+                    "content-type": content_type,
                     "x-app-key": self.app_key,
                     "user-agent": "RobloxChatRelay/1.0",
                 },
@@ -123,3 +123,38 @@ class RelayClient:
             raise RelayError("Unexpected reply from relay")
         reply["messages"] = [m for m in messages if isinstance(m, dict)]
         return reply
+
+    # ---------- profile: name colour and picture ----------
+
+    def get_profile(self, *, user_id):
+        """{color: "blue" or "", colorHex, colors: {name: hex}, avatarUrl, custom: bool}."""
+        reply = self._call("GET", "/profile?" + urllib.parse.urlencode({"userId": user_id}))
+        color = reply.get("color")
+        url = reply.get("avatarUrl")
+        colors = reply.get("colors")
+        return {
+            "color": color if isinstance(color, str) else "",
+            "colorHex": reply.get("colorHex") if isinstance(reply.get("colorHex"), str) else None,
+            "colors": colors if isinstance(colors, dict) else {},
+            "avatarUrl": url if isinstance(url, str) and url.startswith("https://") else None,
+            "custom": reply.get("custom") is True,
+        }
+
+    def set_color(self, *, user_id, color):
+        """color: red, blue, green, purple, orange, yellow, pink, tan, or "" for Roblox's default."""
+        return self._call("POST", "/profile", {"userId": user_id, "color": color or ""})
+
+    def upload_avatar(self, *, user_id, image, content_type="image/png"):
+        """image: the picture's bytes (the app sends a 128x128 PNG). Returns the new picture's URL."""
+        reply = self._call(
+            "PUT",
+            "/profile/avatar?" + urllib.parse.urlencode({"userId": user_id}),
+            raw=bytes(image),
+            content_type=content_type,
+        )
+        url = reply.get("avatarUrl")
+        return url if isinstance(url, str) and url.startswith("https://") else None
+
+    def delete_avatar(self, *, user_id):
+        """Back to the Roblox headshot."""
+        return self._call("DELETE", "/profile/avatar?" + urllib.parse.urlencode({"userId": user_id}))

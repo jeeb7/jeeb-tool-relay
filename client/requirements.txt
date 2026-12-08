@@ -3,3 +3,4 @@ pyobjc-framework-Quartz>=10; sys_platform == "darwin"
 pyobjc-framework-Cocoa>=10; sys_platform == "darwin"
 pyinstaller>=6
 certifi
+pillow  # profile picture: crop + resize before upload

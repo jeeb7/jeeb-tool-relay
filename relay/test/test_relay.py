@@ -417,7 +417,7 @@ def t_feed(code, code2):
           and b["messages"][-1]["text"] == "s34" and b["messages"][0]["text"] == "s5", ids)
     check("cursor = highest id", b["cursor"] == ids[-1], b["cursor"])
     m = b["messages"][-1]
-    check("message shape unchanged", set(m) == {"id", "channel", "lobby", "scene", "userId", "name", "avatarUrl", "text", "at"}
+    check("message shape unchanged", set(m) == {"id", "channel", "lobby", "scene", "userId", "name", "avatarUrl", "color", "text", "at"}
           and m["channel"] == "server" and m["lobby"] is None and m["scene"] == "Tavern" and m["userId"] == "111"
           and m["name"] == "Aria (Alice)" and m["avatarUrl"] == "https://img/a.png" and isinstance(m["at"], int), m)
     s, b, _ = feed(job=JOB.upper(), after=ids[-1])
