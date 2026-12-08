@@ -15,7 +15,7 @@ MAX_UPLOAD = 300 * 1024  # the relay's limit
 MAX_SOURCE_BYTES = 25 * 1024 * 1024  # don't even open bigger files
 PICTURE_TYPES = (("Pictures", "*.png *.jpg *.jpeg *.gif *.webp"), ("All files", "*.*"))
 
-COLOR_NOTE = "In Discord your colour shows as a coloured square before your name."
+COLOR_NOTE = "Discord shows your name in this colour (on computers; its phone app shows it plain)."
 PICTURE_SAVED = "Picture updated — Discord shows it on your next message."
 NO_PILLOW = (
     "Setting a picture needs the Pillow image library, which this copy of the app doesn't include.\n\n"

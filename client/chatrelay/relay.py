@@ -143,7 +143,7 @@ class RelayClient:
         }
 
     def set_color(self, *, user_id, color):
-        """color: red, blue, green, purple, orange, yellow, pink, tan, or "" for Roblox's default."""
+        """color: red, yellow, green, cyan, blue, pink, white, gray, or "" for Roblox's default."""
         return self._call("POST", "/profile", {"userId": user_id, "color": color or ""})
 
     def upload_avatar(self, *, user_id, image, content_type="image/png"):

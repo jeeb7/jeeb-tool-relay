@@ -8,6 +8,7 @@
 //   GET  /feed?jobId=<uuid or empty>&lobbies=AB12,CD34&after=<id or empty>
 //                         -> { messages: [ { id, channel, lobby, scene, userId, name, avatarUrl, color, text, at } ], cursor }
 //   GET  /health
+//   GET  /privacy                          -> the privacy page (public)
 //   GET/POST /profile, PUT/DELETE /profile/avatar, GET /avatar/<id>/<hash>.<ext>  (name colour + picture: see prefs.js)
 //
 // Discord account linking (see link.js):
@@ -41,7 +42,8 @@
 import { interactions, invite, linkStart, linkStatus, oauthCallback, oauthStart, refreshGuilds } from "./link.js";
 import { BOT_PERMISSIONS, SERVER_THREAD_KEEP_MS, bot, notePresence, postToCommunities, sweepEmptyServerThreads, syncPresence } from "./community.js";
 import { COMMANDS, COMMANDS_VERSION } from "./commands.js";
-import { clearAvatar, colorsFor, customAvatarUrl, getPrefs, handleProfile, serveAvatar } from "./prefs.js";
+import { privacyPage } from "./privacy.js";
+import { ansiLine, clearAvatar, colorsFor, customAvatarUrl, getPrefs, handleProfile, serveAvatar } from "./prefs.js";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I
 const CODE_RE = /^[A-HJ-NP-Z2-9]{4}$/;
@@ -102,6 +104,7 @@ export default {
     const url = new URL(req.url);
     if (!commandsChecked && ctx?.waitUntil) ctx.waitUntil(ensureCommands(env));
     if (url.pathname === "/health") return json({ ok: true });
+    if (req.method === "GET" && url.pathname === "/privacy") return privacyPage();
     if (req.method === "GET" && url.pathname.startsWith("/avatar/")) return await serveAvatar(url, env);
     if (req.method === "GET" && url.pathname === "/invite") return invite(env, BOT_PERMISSIONS);
     if (req.method === "GET" && (url.pathname === "/oauth/start" || url.pathname === "/oauth/callback")) {
@@ -236,8 +239,9 @@ async function handleMessage(req, env, deadline) {
   const avatarUrl = customAvatarUrl(new URL(req.url).origin, userId, prefs) ?? profile.avatarUrl;
   const payload = {
     content: scene ? `*[${escapeMd(scene)}]* ${text}` : noHeading(text, typed),
-    // Webhooks can't colour a name, so the chosen colour shows as a matching square in front of it.
-    username: prefs.emoji ? cut(`${prefs.emoji} ${name}`, 80) : name,
+    username: name,
+    // A chosen name colour: the message is posted as one line of Discord ansi (see prefs.js, withColor).
+    ...(prefs.color ? { _color: prefs.color, _label: rpName || profile.username, _body: scene ? `[${scene}] ${text}` : text } : {}),
     avatar_url: avatarUrl || undefined,
     allowed_mentions: { parse: [] },
     flags: SUPPRESS_EMBEDS,
@@ -258,7 +262,7 @@ async function handleMessage(req, env, deadline) {
     env,
     serverKey,
     () => serverThreadName(placeId, universeId, jobId, env),
-    payload,
+    withColor(payload),
     true,
     deadline,
     joinLink,
@@ -271,7 +275,7 @@ async function handleMessage(req, env, deadline) {
       env,
       `lobby:${code}`,
       () => `Lobby ${code}`,
-      payload,
+      withColor(payload),
       false,
       deadline,
     );
@@ -285,9 +289,14 @@ async function handleMessage(req, env, deadline) {
   ];
   const communities = await postToCommunities(env, userId, targets, payload, deadline, communityThreadGate(env, userId, ip), async (guildId, p) => {
     const gf = await getGuildFilter(env, guildId);
-    if (!gf) return p;
+    if (!gf) return withColor(p);
     const content = maskWords(p.content, gf);
-    return { ...p, content: content === p.content ? content : noHeading(content, p.content), username: maskWords(p.username, gf) };
+    return withColor({
+      ...p,
+      content: content === p.content ? content : noHeading(content, p.content),
+      username: maskWords(p.username, gf),
+      ...(p._color ? { _label: maskWords(p._label, gf), _body: maskWords(p._body, gf) } : {}),
+    });
   });
   const sent = (key) =>
     (forum && results[key === serverKey ? "server" : key.slice(6)] === true) ||
@@ -1343,6 +1352,12 @@ function ipv6Prefix64(addr) {
 // Truncate by code points, so emoji and other astral characters are never cut in half.
 function cut(s, n) {
   return Array.from(s).slice(0, n).join("");
+}
+
+// The payload as Discord gets it: a chosen colour turns the content into one coloured ansi line.
+function withColor(p) {
+  const { _color, _label, _body, ...rest } = p;
+  return _color ? { ...rest, content: ansiLine(_color, _label, _body) } : rest;
 }
 
 function webhookName(rpName, username) {

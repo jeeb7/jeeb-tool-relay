@@ -91,11 +91,13 @@ BRAND_COLOR = "#3b82c4"  # the "Jeeb Tool Relay" tag: coloured and bold so it ne
 WINDOW_TITLE = "Jeeb Tool Relay overlay"
 EDIT_LABEL = "Jeeb Tool Relay panel - adjust it with the arrows in the app"
 
-# Roblox's classic chat name colours, in Roblox's order (its default colour for a username indexes
-# this list), with the names the relay uses for them.
+# Roblox's classic chat name colours, in Roblox's order: its default colour for a username indexes
+# this list (roblox_name_color), used when a player hasn't picked a colour.
 NAME_COLORS = ("#FD2943", "#01A2FF", "#02B857", "#6B327C", "#DA8541", "#F5CD30", "#E8BAC8", "#D7C59A")
-COLOR_KEYS = ("red", "blue", "green", "purple", "orange", "yellow", "pink", "tan")
-COLOR_HEX = dict(zip(COLOR_KEYS, NAME_COLORS))
+# The colours a player can pick: the 8 text colours Discord can show (in ansi code blocks), as Discord
+# draws them, so the app, the overlay and Discord all show the same shade. Keys match the relay's.
+COLOR_KEYS = ("red", "yellow", "green", "cyan", "blue", "pink", "white", "gray")
+COLOR_HEX = dict(zip(COLOR_KEYS, ("#DC322F", "#B58900", "#859900", "#2AA198", "#268BD2", "#D33682", "#FFFFFF", "#4F545C")))
 
 TAB_ALL = "all"
 TAB_SERVER = "server"

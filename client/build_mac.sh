@@ -8,12 +8,13 @@
 # the app is signed with it and keeps its permission across rebuilds.
 set -e
 cd "$(dirname "$0")"
-IDENTITY="${SIGN_IDENTITY:-}"  # optional: SIGN_IDENTITY="Your Cert" ./build_mac.sh
+IDENTITY="${SIGN_IDENTITY:-Jeeb Tool Relay Dev}"  # or SIGN_IDENTITY="Your Cert" ./build_mac.sh
 
 uv run --python 3.12 --with pyinstaller --with certifi --with pillow --with pyobjc-framework-Quartz --with pyobjc-framework-Cocoa \
   pyinstaller --noconfirm --windowed --name "Jeeb Tool Relay" \
   --osx-bundle-identifier com.jeebtoolrelay.app \
   --add-data "chatrelay/defaults.json:chatrelay" \
+  --icon assets/icon.icns --add-data "assets/icon-256.png:assets" \
   --hidden-import Quartz --hidden-import AppKit \
   --hidden-import Foundation --hidden-import objc --hidden-import chatrelay.overlay_mac \
   --hidden-import PIL.Image --hidden-import PIL.ImageOps \

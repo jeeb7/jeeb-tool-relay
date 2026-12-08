@@ -287,8 +287,13 @@ export async function interactions(req, env, ctx) {
     }
 
     if (cmd === "unlink") {
-      const res = await env.DB.prepare("DELETE FROM discord_links WHERE discord_id = ?").bind(user.id).run();
-      return reply(res.meta.changes ? "Unlinked. Your Discord account is no longer connected to a Roblox account." : "Your Discord account isn't linked.");
+      // Everything we hold about this Discord account goes (see /privacy).
+      const [res] = await env.DB.batch(
+        ["discord_links", "discord_tokens", "user_guilds", "checkins", "thread_members"].map((t) =>
+          env.DB.prepare(`DELETE FROM ${t} WHERE discord_id = ?`).bind(user.id),
+        ),
+      );
+      return reply(res.meta.changes ? "Unlinked. Your Discord account is no longer connected to a Roblox account, and what the relay kept about it (login token, server list, check-in) is deleted." : "Your Discord account isn't linked.");
     }
 
     if (cmd === "status") {

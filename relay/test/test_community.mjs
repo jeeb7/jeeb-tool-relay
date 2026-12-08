@@ -423,11 +423,11 @@ try {
   const put = (path, bytes, method = "PUT") =>
     fetch(BASE + path, { method, headers: { "x-app-key": APP, "content-type": "application/octet-stream" }, body: bytes });
   j = await (await app("/profile?userId=101")).json();
-  check("profile: default has no colour and lists colours", j.color === "" && j.colors.blue === "#01A2FF" && j.custom === false, JSON.stringify(j));
+  check("profile: default has no colour and lists colours", j.color === "" && j.colors.blue === "#268BD2" && j.custom === false, JSON.stringify(j));
   check("profile: unknown colour refused", (await app("/profile", { userId: "101", color: "rainbow" })).status === 400);
   check("profile: needs the app key", (await fetch(BASE + "/profile?userId=101")).status === 401);
   j = await (await app("/profile", { userId: "101", color: "blue" })).json();
-  check("profile: colour saved", j.ok && j.colorHex === "#01A2FF", JSON.stringify(j));
+  check("profile: colour saved", j.ok && j.colorHex === "#268BD2", JSON.stringify(j));
   check("avatar: not an image refused", (await put("/profile/avatar?userId=101", Buffer.from("hello world, not an image"))).status === 415);
   check("avatar: too big refused", (await put("/profile/avatar?userId=101", Buffer.concat([PNG, Buffer.alloc(310 * 1024)]))).status === 413);
   j = await (await put("/profile/avatar?userId=101", PNG)).json();
@@ -441,11 +441,17 @@ try {
   const before = fake.posts.length;
   await msg("101", JOB, "coloured hello");
   await until(() => fake.posts.length > before);
-  const cpost = fake.posts.slice(before).find((x) => x.body?.content === "coloured hello")?.body;
-  check("Discord: colour square before the name, custom picture", cpost?.username?.startsWith("🟦 ") && cpost?.avatar_url?.endsWith(avPath), JSON.stringify(cpost));
+  const cpost = fake.posts.slice(before).find((x) => /coloured hello/.test(x.body?.content ?? ""))?.body;
+  check("Discord: name in the chosen colour as an ansi line, custom picture",
+    cpost?.content === "```ansi\n\u001b[1;34mRp\u001b[0m: coloured hello\n```" && cpost.username === "Rp (AliceRBX)" &&
+    cpost.avatar_url?.endsWith(avPath) && !("_color" in cpost), JSON.stringify(cpost));
+  sql("UPDATE user_prefs SET color = 'purple' WHERE user_id = '101'");
+  j = await (await app("/profile?userId=101")).json();
+  check("old Roblox colour read as the nearest Discord one", j.color === "pink" && j.colorHex === "#D33682", JSON.stringify(j));
+  await app("/profile", { userId: "101", color: "blue" });
   j = await (await app(`/feed?jobId=${JOB}`)).json();
   const fm = j.messages.find((m) => m.text === "coloured hello");
-  check("feed: carries the colour and picture, name without the square", fm?.color === "#01A2FF" && fm?.avatarUrl?.endsWith(avPath) && !fm.name.includes("🟦"), JSON.stringify(fm));
+  check("feed: carries the colour and picture, plain name and text", fm?.color === "#268BD2" && fm?.avatarUrl?.endsWith(avPath) && fm.name === "Rp (AliceRBX)", JSON.stringify(fm));
   r = await put("/profile/avatar?userId=101", undefined, "DELETE");
   j = await (await app("/profile?userId=101")).json();
   check("avatar: removed, back to the Roblox picture; colour kept", r.status === 200 && j.custom === false && j.color === "blue", JSON.stringify(j));

@@ -140,9 +140,17 @@ try {
   j = await (await discord(cmd("link", member("702", "bob"), c4))).json();
   check("expired code refused", /expired/.test(j.data.content));
 
-  // Unlink
+  // Unlink deletes everything kept about the Discord account
+  sql("INSERT OR REPLACE INTO discord_tokens (discord_id, refresh_token, guilds_at) VALUES ('700', 'rt', 0)");
+  sql("INSERT OR REPLACE INTO checkins (discord_id, guild_id, until_at) VALUES ('700', '1', 9999999999999)");
   j = await (await discord(cmd("unlink", member("700", "alice")))).json();
   check("unlink", /^Unlinked/.test(j.data.content));
+  check("unlink deletes the login token, server list and check-in",
+    ["discord_tokens", "user_guilds", "checkins"].every((t) => sql(`SELECT COUNT(*) AS n FROM ${t} WHERE discord_id = '700'`)[0].n === 0));
+  r = await fetch(BASE + "/privacy");
+  const priv = await r.text();
+  check("privacy page is public HTML and covers the 24-hour limit and /unlink", r.status === 200 &&
+    /text\/html/.test(r.headers.get("content-type")) && /24 hours/.test(priv) && /\/unlink/.test(priv) && /13/.test(priv));
   j = await (await discord(cmd("unlink", member("700", "alice")))).json();
   check("unlink twice", /isn't linked/.test(j.data.content));
   s = await (await app("/link/status?userId=222")).json();

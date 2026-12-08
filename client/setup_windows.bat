@@ -14,6 +14,7 @@ echo Building the app ^(takes a minute the first time^)...
 uv run --python 3.12 --with pynput --with pyinstaller --with certifi --with pillow pyinstaller --noconfirm --onedir --windowed ^
   --name "Jeeb Tool Relay" ^
   --add-data "chatrelay\defaults.json;chatrelay" ^
+  --icon assets\icon.ico --add-data "assets\icon-256.png;assets" ^
   --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 ^
   --hidden-import chatrelay.overlay_win --hidden-import PIL.Image --hidden-import PIL.ImageOps ^
   run.py

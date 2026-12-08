@@ -76,9 +76,10 @@ class NameColorTests(unittest.TestCase):
         self.assertEqual(oc.readable_on_light("nope"), "#333333")
 
     def test_color_keys_match_relay(self):
-        self.assertEqual(oc.COLOR_HEX["red"], "#FD2943")
-        self.assertEqual(oc.COLOR_HEX["tan"], "#D7C59A")
-        self.assertEqual(profile.color_key_for_hex("#01a2ff"), "blue")
+        self.assertEqual(oc.COLOR_HEX["red"], "#DC322F")
+        self.assertEqual(oc.COLOR_HEX["gray"], "#4F545C")
+        self.assertEqual(len(oc.COLOR_KEYS), 8)
+        self.assertEqual(profile.color_key_for_hex("#268bd2"), "blue")
         self.assertEqual(profile.color_key_for_hex("#123456"), "")
         self.assertEqual(profile.color_key_for_hex(None), "")
 

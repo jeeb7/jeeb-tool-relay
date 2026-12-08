@@ -4,7 +4,8 @@ Puts what players type in Roblox chat into Discord, with each player's **RP name
 and avatar. Every Roblox server gets its own private Discord thread, and players can open **lobbies**
 (4-character codes) to talk across servers. Works in any Roblox game; the game doesn't need to support it.
 
-*Unofficial: not made by, endorsed by or affiliated with Roblox. For players 13 and older.*
+*Unofficial: not made by, endorsed by or affiliated with Roblox. For players 13 and older.
+What the relay keeps and how to remove it: **[privacy](https://roblox-chat-relay.roblox-chat-relay.workers.dev/privacy)**.*
 
 ```
 your Roblox chat ─► Jeeb Tool Relay app ─► relay (Cloudflare) ─► private threads in each Discord community
@@ -44,9 +45,9 @@ your Roblox chat ─► Jeeb Tool Relay app ─► relay (Cloudflare) ─► pri
 5. **New lobby** gives you a code to share; friends type it in **Join**. Your messages then also go to
    the lobby's thread. **Leave** removes you from it.
 6. **Pause** stops everything instantly.
-7. **Name colour:** pick one of Roblox's 8 chat colours, or **Default** (the colour Roblox itself gives
-   your username). It colours your name in the app and the overlay; in Discord it shows as a coloured
-   square before your name.
+7. **Name colour:** pick one of Discord's 8 text colours, or **Default** (the colour Roblox itself gives
+   your username). Your name shows in that colour in the app, the overlay and Discord (Discord posts the
+   message as one coloured line; its phone app shows it without colour). Default keeps normal Discord messages.
 8. **Picture:** **Set picture…** uploads your own picture (PNG, JPEG, GIF or WebP; the app crops it
    square and shrinks it to 128×128 first). **Use Roblox picture** goes back to your Roblox headshot.
    Discord shows the change on your next message.

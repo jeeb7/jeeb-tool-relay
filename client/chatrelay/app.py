@@ -1,15 +1,14 @@
 """The Jeeb Tool Relay window."""
 
-import base64
 import collections
 import json
 import queue
 import re
+import os
 import sys
 import threading
 import time
 import tkinter as tk
-import tkinter.font as tkfont
 import urllib.request
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
@@ -17,11 +16,12 @@ from tkinter import filedialog, messagebox, ttk
 from . import keys
 from . import overlay as overlay_mod
 from . import profile
+from . import ui
 from .avatars import AvatarCache, relay_host
 from .capture import ChatCapture
 from .config import MAX_RECENT_SCENES, Config
 from .net import ssl_context
-from .overlay_core import COLOR_HEX, COLOR_KEYS, OverlayController, badge_text, name_color, readable_on_light
+from .overlay_core import COLOR_HEX, COLOR_KEYS, OverlayController, name_color, readable_on_dark
 from .relay import RelayClient, RelayError
 from .robloxlog import LogWatcher, RobloxState
 
@@ -32,7 +32,8 @@ NOTICE = (
     "Roblox username and avatar.\n\n"
     "It ignores everything you type in other apps, and anything in Roblox outside the chat box. "
     "Chat commands like /e and /w are never sent.\n\n"
-    "Press Pause at any time to stop it."
+    "Press Pause at any time to stop it. For players 13 and over. "
+    "Messages are kept on the relay for 24 hours; see \"What the relay keeps (privacy)\" in the app."
 )
 
 
@@ -45,6 +46,15 @@ ACTIVE_WINDOW_SECONDS = 120  # "people are talking" = a message seen or sent thi
 IDLE_POLL_SECONDS = 30  # nobody has said anything for a while
 IDLE_AFTER_SECONDS = 600
 SAME_MESSAGE_SECONDS = 5  # one message posted to the server and lobbies comes back as several copies
+# The pages in the left rail: (name, label with a simple glyph).
+PAGES = (
+    ("chat", "\u275d", "Chat"),
+    ("lobbies", "\u25ce", "Lobbies"),
+    ("profile", "\u263a", "Profile"),
+    ("overlay", "\u25a3", "Overlay"),
+    ("discord", "\u21c4", "Discord"),
+)
+DISCORD_NOT_LINKED = "Discord: not linked yet. Press Link Discord to connect your account."
 LOBBY_CODE_RE = re.compile(r"^[A-Z0-9]{4}$")
 GONE_LOBBY_REASONS = ("lobby closed", "no such lobby")
 
@@ -181,6 +191,7 @@ class App:
         self._feed_error = None
 
         root.title("Jeeb Tool Relay")
+        self._set_window_icon(root)
         root.resizable(False, False)
         self._build()
 
@@ -224,156 +235,314 @@ class App:
     # ---------- layout ----------
 
     def _build(self):
-        pad = {"padx": 12, "pady": 4}
-        f = ttk.Frame(self.root, padding=10)
-        f.grid(sticky="nsew")
+        """Roblox-style window: a left rail with the pages, a status bar on top, one page at a time."""
+        self.fonts = ui.setup_theme(self.root)
+        w, h = ui.WINDOW_SIZE
+        self.root.geometry(f"{w}x{h}")
+        self.root.minsize(w, h)
 
-        self.roblox_label = ttk.Label(f, text="", width=56)
-        self.roblox_label.grid(row=0, column=0, columnspan=3, sticky="w", **pad)
+        side = tk.Frame(self.root, bg=ui.SIDEBAR, width=ui.SIDEBAR_WIDTH)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        main = tk.Frame(self.root, bg=ui.BG)
+        main.pack(side="left", fill="both", expand=True)
 
-        self.rec_label = ttk.Label(f, text="", wraplength=440)
-        self.rec_label.grid(row=1, column=0, columnspan=2, sticky="w", **pad)
-        self.pause_btn = ttk.Button(f, text="", command=self._toggle_pause, width=10)
-        self.pause_btn.grid(row=1, column=2, sticky="e", **pad)
+        self._build_sidebar(side)
+        self._build_topbar(main)
 
-        ttk.Separator(f).grid(row=2, column=0, columnspan=3, sticky="ew", pady=6)
+        host = tk.Frame(main, bg=ui.BG)
+        host.pack(fill="both", expand=True, padx=24, pady=(4, 20))
+        host.grid_rowconfigure(0, weight=1)
+        host.grid_columnconfigure(0, weight=1)
+        self.pages = {}
+        for name, build in (
+            ("chat", self._build_chat_page),
+            ("lobbies", self._build_lobbies_page),
+            ("profile", self._build_profile_ui),
+            ("overlay", self._build_overlay_ui),
+            ("discord", self._build_discord_page),
+        ):
+            page = tk.Frame(host, bg=ui.BG)
+            page.grid(row=0, column=0, sticky="nsew")
+            build(page)
+            page.grid_remove()
+            self.pages[name] = page
+        self.page = None
+        self._show_page(PAGES[0][0])
 
-        ttk.Label(f, text="RP name").grid(row=3, column=0, sticky="w", **pad)
-        self.rp_var = tk.StringVar(value=self.cfg.rp_name)
-        rp_entry = ttk.Entry(f, textvariable=self.rp_var, width=24)
-        rp_entry.grid(row=3, column=1, sticky="w", **pad)
-        rp_entry.bind("<Return>", lambda e: self._save_rp())
-        ttk.Button(f, text="Save", command=self._save_rp, width=10).grid(row=3, column=2, sticky="e", **pad)
+    # --- frame pieces ---
 
-        ttk.Label(f, text="Scene").grid(row=4, column=0, sticky="w", **pad)
-        self.scene_var = tk.StringVar(value=self.cfg.scene)
-        self.scene_box = ttk.Combobox(f, textvariable=self.scene_var, width=22, values=self._scene_choices())
-        self.scene_box.grid(row=4, column=1, sticky="w", **pad)
-        self.scene_box.bind("<Return>", lambda e: self._set_scene())
-        self.scene_box.bind("<<ComboboxSelected>>", lambda e: self._set_scene())
-        ttk.Button(f, text="Set", command=self._set_scene, width=10).grid(row=4, column=2, sticky="e", **pad)
+    def _label(self, parent, text="", font="body", fg=ui.TEXT, **kw):
+        return tk.Label(parent, text=text, font=self.fonts[font], fg=fg, bg=parent.cget("bg"),
+                        anchor="w", justify="left", bd=0, **kw)
 
-        ttk.Separator(f).grid(row=5, column=0, columnspan=3, sticky="ew", pady=6)
+    def _button(self, parent, text, command, variant="primary", **kw):
+        kw.setdefault("font", self.fonts["body_bold"])
+        return ui.RoundButton(parent, text=text, command=command, variant=variant, **kw)
 
-        ttk.Label(f, text="Lobbies (your messages also go here)").grid(row=6, column=0, columnspan=3, sticky="w", **pad)
-        self.lobby_list = tk.Listbox(f, height=4, width=20, exportselection=False)
-        self.lobby_list.grid(row=7, column=0, rowspan=3, columnspan=2, sticky="nsew", **pad)
-        ttk.Button(f, text="New lobby", command=self._create_lobby, width=10).grid(row=7, column=2, sticky="e", **pad)
-        ttk.Button(f, text="Copy code", command=self._copy_code, width=10).grid(row=8, column=2, sticky="e", **pad)
-        ttk.Button(f, text="Leave", command=self._leave_lobby, width=10).grid(row=9, column=2, sticky="e", **pad)
+    def _page_header(self, page, title, subtitle=""):
+        head = tk.Frame(page, bg=ui.BG)
+        head.pack(fill="x", pady=(0, 12))
+        self._label(head, title, "title").pack(anchor="w")
+        if subtitle:
+            self._label(head, subtitle, "body", fg=ui.MUTED, wraplength=630).pack(anchor="w", pady=(3, 0))
+        return head
 
-        self.join_var = tk.StringVar()
-        join_entry = ttk.Entry(f, textvariable=self.join_var, width=8)
-        join_entry.grid(row=10, column=0, sticky="w", **pad)
-        join_entry.bind("<Return>", lambda e: self._join_lobby())
-        ttk.Button(f, text="Join with code", command=self._join_lobby).grid(row=10, column=1, sticky="w", **pad)
+    def _card(self, page, title=None, **kw):
+        card = ui.Card(page, **kw)
+        card.pack(fill="both" if kw.get("fill_height") else "x", expand=bool(kw.get("fill_height")), pady=(0, 12))
+        if title:
+            self._label(card.body, title, "h2").pack(anchor="w", pady=(0, 8))
+        return card
 
-        ttk.Separator(f).grid(row=11, column=0, columnspan=3, sticky="ew", pady=6)
+    def _build_sidebar(self, side):
+        brand = tk.Frame(side, bg=ui.SIDEBAR)
+        brand.pack(fill="x", padx=14, pady=(18, 20))
+        self._logo = ui.photo_from_file(self.root, _asset_path("icon-256.png") or "", 36) if _asset_path("icon-256.png") else None
+        if self._logo:
+            tk.Label(brand, image=self._logo, bg=ui.SIDEBAR, bd=0).pack(side="left")
+        tk.Label(brand, text="Jeeb Tool\nRelay", font=self.fonts["brand"], fg=ui.TEXT, bg=ui.SIDEBAR,
+                 justify="left", anchor="w").pack(side="left", padx=(10, 0))
 
-        # Chat tabs: All / Server / one per lobby (the same choice as the overlay panel's tabs).
-        self.tab_bar = ttk.Frame(f)
-        self.tab_bar.grid(row=12, column=0, columnspan=2, sticky="w", **pad)
-        self.tab_var = tk.StringVar(value=self.cfg.chat_tab)
-        self._tab_buttons_key = None
+        self.nav_buttons = {}
+        for name, glyph, label in PAGES:
+            b = ui.RoundButton(
+                side, text=label, command=lambda n=name: self._show_page(n), variant="nav", icon=glyph,
+                width=ui.SIDEBAR_WIDTH - 20, height=40, anchor="w", padx=12, font=self.fonts["nav"],
+                icon_font=self.fonts["glyph"],
+            )
+            b.pack(padx=10, pady=2)
+            self.nav_buttons[name] = b
+
+        bottom = tk.Frame(side, bg=ui.SIDEBAR)
+        bottom.pack(side="bottom", fill="x", padx=16, pady=16)
+        privacy = tk.Label(bottom, text="What the relay keeps\n(privacy)", font=self.fonts["small"], fg=ui.MUTED,
+                           bg=ui.SIDEBAR, cursor="hand2", justify="left", anchor="w")
+        privacy.pack(anchor="w")
+        privacy.bind("<Button-1>", lambda e: webbrowser.open(self.cfg.relay_url.rstrip("/") + "/privacy"))
+        privacy.bind("<Enter>", lambda e: privacy.config(fg=ui.TEXT))
+        privacy.bind("<Leave>", lambda e: privacy.config(fg=ui.MUTED))
+        version = _app_version()
+        if version:
+            tk.Label(bottom, text=f"Version {version}", font=self.fonts["small"], fg=ui.FAINT,
+                     bg=ui.SIDEBAR, anchor="w").pack(anchor="w", pady=(6, 0))
+
+    def _build_topbar(self, main):
+        bar = tk.Frame(main, bg=ui.BG)
+        bar.pack(fill="x", padx=24, pady=(18, 12))
+        self.pause_btn = self._button(bar, "Pause", self._toggle_pause, variant="secondary", width=112, height=48,
+                                      radius=24)
+        self.pause_btn.pack(side="right", padx=(12, 0))
+        self.status_card = ui.Card(bar, radius=22, pad=7)  # pad: the content stays inside the round ends
+        self.status_card.pack(side="left", fill="x", expand=True)
+        inner = tk.Frame(self.status_card.body, bg=ui.SURFACE)
+        inner.pack(fill="x", padx=12)
+        self.roblox_label = self._label(inner, "", "body_bold")
+        self.roblox_label.pack(anchor="w", fill="x")
+        self.rec_label = self._label(inner, "", "small", fg=ui.MUTED)
+        self.rec_label.pack(anchor="w", fill="x")
+
+    def _show_page(self, name):
+        if name not in self.pages or name == self.page:
+            return
+        if self.page:
+            self.pages[self.page].grid_remove()
+        self.page = name  # remembered while the app runs only
+        self.pages[name].grid()
+        for n, b in self.nav_buttons.items():
+            b.config(variant="nav_on" if n == name else "nav")
+        if name == "chat":
+            self.chat.see("end")
+
+    # --- Chat page ---
+
+    def _build_chat_page(self, page):
+        head = tk.Frame(page, bg=ui.BG)
+        head.pack(fill="x", pady=(0, 10))
         self.show_other_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
-            f, text="Show other scenes", variable=self.show_other_var, command=self._render_chat
-        ).grid(row=12, column=1, columnspan=2, sticky="e", **pad)
-        chat_frame = ttk.Frame(f)
-        chat_frame.grid(row=13, column=0, columnspan=3, sticky="nsew", **pad)
-        base_font = tkfont.nametofont("TkDefaultFont")
-        self.bold_font = base_font.copy()
-        self.bold_font.configure(weight="bold")
-        self.chat = tk.Text(chat_frame, height=10, width=60, wrap="word", font=base_font, state="disabled")
-        scroll = ttk.Scrollbar(chat_frame, orient="vertical", command=self.chat.yview)
+            head, text="Show other scenes", variable=self.show_other_var, command=self._render_chat
+        ).pack(side="right")
+        # Chat tabs: All / Server / one per lobby (the same choice as the overlay panel's tabs).
+        self.tab_bar = tk.Frame(head, bg=ui.BG)
+        self.tab_bar.pack(side="left")
+        self.tab_var = tk.StringVar(value=self.cfg.chat_tab)
+        self._tab_buttons_key = None
+
+        card = ui.Card(page, bg=ui.SIDEBAR, pad=6, fill_height=True)
+        card.pack(fill="both", expand=True)
+        body = card.body
+        body.grid_rowconfigure(0, weight=1)
+        body.grid_columnconfigure(0, weight=1)
+        self.bold_font = self.fonts["chat_bold"]
+        self.chat = tk.Text(
+            body, height=10, width=60, wrap="word", font=self.fonts["chat"], state="disabled",
+            bg=ui.SIDEBAR, fg=ui.TEXT, bd=0, highlightthickness=0, padx=10, pady=8, spacing1=3, spacing3=3,
+            insertbackground=ui.TEXT, selectbackground=ui.PRIMARY, selectforeground=ui.TEXT, cursor="arrow",
+        )
+        scroll = ttk.Scrollbar(body, orient="vertical", command=self.chat.yview, style="Dark.Vertical.TScrollbar")
         self.chat.configure(yscrollcommand=scroll.set)
         self.chat.grid(row=0, column=0, sticky="nsew")
-        scroll.grid(row=0, column=1, sticky="ns")
-        self.chat.tag_configure("other", foreground="#999")
+        scroll.grid(row=0, column=1, sticky="ns", padx=(0, 2), pady=4)
+        self.chat.tag_configure("meta", foreground=ui.MUTED)
+        self.chat.tag_configure("other", foreground=ui.FAINT)
         self.chat.tag_configure("mine", font=self.bold_font)
         self._name_tags = set()
-
-        self._build_overlay_ui(f, row=14, pad=pad)
-
-        ttk.Separator(f).grid(row=18, column=0, columnspan=3, sticky="ew", pady=6)
-        self.last_label = ttk.Label(f, text="", width=56, wraplength=440)
-        self.last_label.grid(row=19, column=0, columnspan=3, sticky="w", **pad)
-
-        ttk.Separator(f).grid(row=20, column=0, columnspan=3, sticky="ew", pady=6)
-        self.discord_label = ttk.Label(f, text="Discord: not linked", wraplength=330)
-        self.discord_label.grid(row=21, column=0, columnspan=2, sticky="w", **pad)
-        self.link_btn = ttk.Button(f, text="Link Discord", command=self._link_discord, width=12)
-        self.link_btn.grid(row=21, column=2, sticky="e", **pad)
-
-        self._build_profile_ui(f, row=22, pad=pad)
-
-    def _build_profile_ui(self, f, row, pad):
-        """Name colour and picture (saved on the relay, shown in Discord, the app and the overlay)."""
-        ttk.Separator(f).grid(row=row, column=0, columnspan=3, sticky="ew", pady=6)
-        colour_row = ttk.Frame(f)
-        colour_row.grid(row=row + 1, column=0, columnspan=3, sticky="w", **pad)
-        ttk.Label(colour_row, text="Name colour").grid(row=0, column=0, padx=(0, 8))
-        self.swatches = {}
-        for i, key in enumerate(COLOR_KEYS):
-            c = tk.Canvas(colour_row, width=22, height=22, highlightthickness=0, bd=0, cursor="hand2", takefocus=0)
-            c.create_rectangle(3, 3, 20, 20, fill=COLOR_HEX[key], outline="#888888", width=1, tags=("box",))
-            c.bind("<Button-1>", lambda e, k=key: self._pick_color(k))
-            c.grid(row=0, column=1 + i, padx=1)
-            self.swatches[key] = c
-        ttk.Button(colour_row, text="Default", command=lambda: self._pick_color(""), width=8).grid(
-            row=0, column=1 + len(COLOR_KEYS), padx=(8, 0)
+        self.chat_empty = tk.Label(
+            body, text="Messages from your server and lobbies show up here.", font=self.fonts["body"],
+            fg=ui.MUTED, bg=ui.SIDEBAR,
         )
 
-        pic_row = ttk.Frame(f)
-        pic_row.grid(row=row + 2, column=0, columnspan=3, sticky="w", **pad)
-        self._blank_picture = tk.PhotoImage(width=48, height=48)
-        self.picture_label = tk.Label(pic_row, image=self._blank_picture, width=48, height=48, bd=0, takefocus=0)
-        self.picture_label.grid(row=0, column=0, rowspan=2, padx=(0, 8))
-        self.set_picture_btn = ttk.Button(pic_row, text="Set picture…", command=self._set_picture, width=13)
-        self.set_picture_btn.grid(row=0, column=1, padx=(0, 4), sticky="w")
-        self.roblox_picture_btn = ttk.Button(pic_row, text="Use Roblox picture", command=self._use_roblox_picture, width=17)
-        self.roblox_picture_btn.grid(row=0, column=2, sticky="w")
-        self.profile_label = ttk.Label(pic_row, text=profile.COLOR_NOTE, foreground="#666", wraplength=360)
-        self.profile_label.grid(row=1, column=1, columnspan=2, sticky="w", pady=(2, 0))
+        self.last_label = self._label(page, "", "small", fg=ui.MUTED, wraplength=620)
+        self.last_label.pack(fill="x", pady=(8, 0))
+        self._update_chat_empty()
+
+    def _update_chat_empty(self):
+        if self.chat.index("end-1c") == "1.0":
+            self.chat_empty.place(relx=0.5, rely=0.5, anchor="center")
+        else:
+            self.chat_empty.place_forget()
+
+    # --- Lobbies page ---
+
+    def _build_lobbies_page(self, page):
+        self._page_header(
+            page, "Lobbies",
+            "Lobbies link friends in different Roblox servers. Your messages also go to every lobby you're in.",
+        )
+        card = self._card(page, "Your lobbies (up to 3)")
+        self.lobby_rows = tk.Frame(card.body, bg=ui.SURFACE)
+        self.lobby_rows.pack(fill="x")
+        self._render_lobby_rows()
+
+        add = self._card(page, "Add a lobby")
+        row = tk.Frame(add.body, bg=ui.SURFACE)
+        row.pack(fill="x")
+        self._button(row, "+  New lobby", self._create_lobby, variant="success", height=38).pack(side="left")
+        self._label(row, "or a friend's code:", fg=ui.MUTED).pack(side="left", padx=(16, 8))
+        self.join_var = tk.StringVar()
+        join_entry = ttk.Entry(row, textvariable=self.join_var, width=6, font=self.fonts["body_bold"], justify="center")
+        join_entry.pack(side="left", ipady=1)
+        join_entry.bind("<Return>", lambda e: self._join_lobby())
+        self._button(row, "Join with code", self._join_lobby, variant="primary", height=38).pack(side="left", padx=(8, 0))
+        self._label(add.body, "New lobbies get a 4-character code, copied for you to send to friends.", "small",
+                    fg=ui.MUTED).pack(anchor="w", pady=(10, 0))
+
+    def _render_lobby_rows(self):
+        for w in self.lobby_rows.winfo_children():
+            w.destroy()
+        if not self.cfg.lobbies:
+            self._label(self.lobby_rows, "You're not in any lobbies yet. Make a new one, or join with a friend's code.",
+                        fg=ui.MUTED, wraplength=560).pack(anchor="w", pady=(2, 4))
+            return
+        for i, code in enumerate(self.cfg.lobbies):
+            row = tk.Frame(self.lobby_rows, bg=ui.SURFACE)
+            row.pack(fill="x", pady=(0 if i == 0 else 8, 0))
+            tk.Label(row, text=code, font=self.fonts["mono"], fg=ui.TEXT, bg=ui.SURFACE).pack(side="left")
+            self._label(row, f"Its messages are in the Lobby {code} chat tab", "small", fg=ui.MUTED).pack(side="left", padx=(14, 0))
+            self._button(row, "Leave", lambda c=code: self._leave_lobby(c), variant="danger", height=32).pack(side="right")
+            self._button(row, "Copy code", lambda c=code: self._copy_code(c), variant="secondary", height=32).pack(
+                side="right", padx=(0, 8))
+
+    # --- Profile page ---
+
+    def _build_profile_ui(self, page):
+        """RP name, scene, name colour and picture (colour and picture are saved on the relay and shown in
+        Discord, the app and the overlay)."""
+        self._page_header(page, "Profile", "How you show up in Discord, the app and the overlay.")
+
+        card = self._card(page)
+        grid = card.body
+        grid.grid_columnconfigure(3, weight=1)
+        self._label(grid, "RP name", "body_bold").grid(row=0, column=0, sticky="w", padx=(0, 16), pady=(0, 10))
+        self.rp_var = tk.StringVar(value=self.cfg.rp_name)
+        rp_entry = ttk.Entry(grid, textvariable=self.rp_var, width=26)
+        rp_entry.grid(row=0, column=1, sticky="w", pady=(0, 10))
+        rp_entry.bind("<Return>", lambda e: self._save_rp())
+        self._button(grid, "Save", self._save_rp, min_width=72).grid(row=0, column=2, sticky="w", padx=(10, 0), pady=(0, 10))
+
+        self._label(grid, "Scene", "body_bold").grid(row=1, column=0, sticky="w", padx=(0, 16))
+        self.scene_var = tk.StringVar(value=self.cfg.scene)
+        self.scene_box = ttk.Combobox(grid, textvariable=self.scene_var, width=24, values=self._scene_choices())
+        self.scene_box.grid(row=1, column=1, sticky="w")
+        self.scene_box.bind("<Return>", lambda e: self._set_scene())
+        self.scene_box.bind("<<ComboboxSelected>>", lambda e: self._set_scene())
+        self._button(grid, "Set", self._set_scene, min_width=72).grid(row=1, column=2, sticky="w", padx=(10, 0))
+        self._label(grid, "Where you are in the game, e.g. Tavern. Chat from other scenes is greyed out.", "small",
+                    fg=ui.MUTED).grid(row=2, column=1, columnspan=3, sticky="w", pady=(6, 0))
+
+        look = self._card(page)
+        top = tk.Frame(look.body, bg=ui.SURFACE)
+        top.pack(fill="x")
+        pic = tk.Frame(top, bg=ui.SURFACE)
+        pic.pack(side="left", padx=(0, 18))
+        self._blank_picture = ui.placeholder_avatar(self.root, 64, ui.SURFACE)
+        self.picture_label = tk.Label(pic, image=self._blank_picture, width=64, height=64, bd=0, bg=ui.SURFACE,
+                                      takefocus=0)
+        self.picture_label.pack()
+
+        right = tk.Frame(top, bg=ui.SURFACE)
+        right.pack(side="left", fill="x", expand=True)
+        self._label(right, "Name colour", "body_bold").pack(anchor="w")
+        colour_row = tk.Frame(right, bg=ui.SURFACE)
+        colour_row.pack(anchor="w", pady=(4, 10))
+        self.swatches = {}
+        for key in COLOR_KEYS:
+            sw = ui.Swatch(colour_row, COLOR_HEX[key], lambda k=key: self._pick_color(k))
+            sw.pack(side="left")
+            self.swatches[key] = sw
+        self._button(colour_row, "Default", lambda: self._pick_color(""), variant="secondary", height=30,
+                     padx=12).pack(side="left", padx=(10, 0))
+
+        pic_buttons = tk.Frame(right, bg=ui.SURFACE)
+        pic_buttons.pack(anchor="w")
+        self.set_picture_btn = self._button(pic_buttons, "Set picture…", self._set_picture)
+        self.set_picture_btn.pack(side="left")
+        self.roblox_picture_btn = self._button(pic_buttons, "Use Roblox picture", self._use_roblox_picture,
+                                               variant="secondary")
+        self.roblox_picture_btn.pack(side="left", padx=(8, 0))
+
+        self.profile_label = self._label(look.body, profile.COLOR_NOTE, "small", fg=ui.MUTED, wraplength=600)
+        self.profile_label.pack(anchor="w", fill="x", pady=(12, 0))
         self._show_swatch_choice()
 
-    def _build_overlay_ui(self, f, row, pad):
+    # --- Overlay page ---
+
+    def _build_overlay_ui(self, page):
         """Overlay controls. The overlay itself never takes clicks, so it is adjusted from here."""
-        ttk.Separator(f).grid(row=row, column=0, columnspan=3, sticky="ew", pady=6)
-        bar = ttk.Frame(f)
-        bar.grid(row=row + 1, column=0, columnspan=3, sticky="w", **pad)
-        self.overlay_btn = ttk.Button(bar, text="Show overlay", command=self._toggle_overlay, width=13)
-        self.overlay_btn.grid(row=0, column=0, padx=(0, 8))
+        self._page_header(
+            page, "Overlay",
+            "Shows chat and speech bubbles on top of Roblox in a separate see-through window. It never touches the game.",
+        )
+        card = self._card(page)
+        bar = tk.Frame(card.body, bg=ui.SURFACE)
+        bar.pack(fill="x")
+        self.overlay_btn = self._button(bar, "Show overlay", self._toggle_overlay, min_width=132)
+        self.overlay_btn.pack(side="left")
+        self.overlay_edit_btn = self._button(bar, "Adjust panel", self._toggle_overlay_edit, variant="secondary",
+                                             min_width=120)
+        self.overlay_edit_btn.pack(side="left", padx=(8, 0))
+
+        checks = tk.Frame(card.body, bg=ui.SURFACE)
+        checks.pack(fill="x", pady=(14, 0))
         self.overlay_panel_var = tk.BooleanVar(value=self.cfg.overlay_panel)
         ttk.Checkbutton(
-            bar, text="Chat panel", variable=self.overlay_panel_var,
+            checks, text="Chat panel", variable=self.overlay_panel_var, style="Card.TCheckbutton",
             command=lambda: self.overlay.set_panel_on(self.overlay_panel_var.get()),
-        ).grid(row=0, column=1, padx=4)
+        ).pack(side="left")
         self.overlay_bubbles_var = tk.BooleanVar(value=self.cfg.overlay_bubbles)
         ttk.Checkbutton(
-            bar, text="Bubbles", variable=self.overlay_bubbles_var,
+            checks, text="Bubbles over heads", variable=self.overlay_bubbles_var, style="Card.TCheckbutton",
             command=lambda: self.overlay.set_bubbles_on(self.overlay_bubbles_var.get()),
-        ).grid(row=0, column=2, padx=4)
-        self.overlay_edit_btn = ttk.Button(bar, text="Adjust panel", command=self._toggle_overlay_edit, width=12)
-        self.overlay_edit_btn.grid(row=0, column=3, padx=(8, 0))
+        ).pack(side="left", padx=(24, 0))
 
-        self.overlay_label = ttk.Label(
-            f, text="Overlay: off (a separate window over Roblox; it never touches the game)",
-            foreground="#666", wraplength=440,
-        )
-        self.overlay_label.grid(row=row + 2, column=0, columnspan=3, sticky="w", **pad)
-
-        holder = ttk.Frame(f)
-        holder.grid(row=row + 3, column=0, columnspan=3, sticky="w", **pad)
-        adj = ttk.Frame(holder)
+        # Shown only while adjusting.
+        adj = tk.Frame(card.body, bg=ui.SURFACE)
         self.overlay_adjust = adj
-        adj.grid(row=0, column=0, sticky="w", pady=(0, 4))
-        ttk.Label(
-            holder,
-            text="The chat panel covers Roblox's own chat, including Roblox safety and moderation messages: "
-            "untick Chat panel to read them. The overlay also shows up in streams and screen shares.",
-            foreground="#666", wraplength=440,
-        ).grid(row=1, column=0, sticky="w")
+        adj.pack(fill="x", pady=(14, 0))
+        self._label(adj, "Move and resize the chat panel over Roblox:", "small", fg=ui.MUTED).pack(anchor="w", pady=(0, 6))
+        arrows = tk.Frame(adj, bg=ui.SURFACE)
+        arrows.pack(anchor="w")
         buttons = [
             ("◀", lambda: self.overlay.nudge(-1, 0)),
             ("▶", lambda: self.overlay.nudge(1, 0)),
@@ -385,9 +554,44 @@ class App:
             ("Shorter", lambda: self.overlay.grow(0, -1)),
             ("Reset", lambda: self.overlay.reset_region()),
         ]
-        for i, (text, cmd) in enumerate(buttons):
-            ttk.Button(adj, text=text, command=cmd, width=3 if len(text) == 1 else 8).grid(row=0, column=i, padx=1)
-        adj.grid_remove()
+        for text, cmd in buttons:
+            self._button(arrows, text, cmd, variant="secondary", height=30, padx=10,
+                         width=36 if len(text) == 1 else None, font=self.fonts["body"]).pack(side="left", padx=(0, 4))
+        adj.pack_forget()
+
+        self.overlay_label = self._label(
+            card.body, "Overlay: off (a separate window over Roblox; it never touches the game)", "small",
+            fg=ui.MUTED, wraplength=600,
+        )
+        self.overlay_label.pack(anchor="w", fill="x", pady=(14, 0))
+
+        warn = ui.Card(page, bg="#2A2418", border="#5C4A1E", pad=14)
+        warn.pack(fill="x")
+        self._label(
+            warn.body,
+            "⚠  The chat panel covers Roblox's own chat, including Roblox safety and moderation messages: "
+            "untick Chat panel to read them. The overlay also shows up in streams and screen shares.",
+            "small", fg=ui.WARNING_TEXT, wraplength=600,
+        ).pack(anchor="w", fill="x")
+
+    # --- Discord page ---
+
+    def _build_discord_page(self, page):
+        self._page_header(page, "Discord", "Link your Discord account so your chat goes to your group's Discord server.")
+        card = self._card(page)
+        row = tk.Frame(card.body, bg=ui.SURFACE)
+        row.pack(fill="x")
+        self.link_btn = self._button(row, "Link Discord", self._link_discord, min_width=124)
+        self.link_btn.pack(side="right", padx=(16, 0))
+        self.discord_label = self._label(row, DISCORD_NOT_LINKED, "body_bold", wraplength=440)
+        self.discord_label.pack(side="left", fill="x", expand=True)
+
+        how = self._card(page, "Server threads")
+        self._label(
+            how.body,
+            "Type /checkin in your Discord server so your Roblox servers get threads there (lasts 24h).",
+            fg=ui.MUTED, wraplength=600,
+        ).pack(anchor="w", fill="x")
 
     def _refresh(self):
         s = self.state
@@ -404,24 +608,23 @@ class App:
         self.roblox_label.config(text=text)
 
         if self.keys_ok is False:
-            self.rec_label.config(text="⚠ Can't read keys — see the message", foreground="#b00")
+            self.rec_label.config(text="⚠ Can't read keys — see the message", foreground=ui.DANGER_TEXT)
         elif self.cfg.paused:
-            self.rec_label.config(text="○ Paused — nothing is being read", foreground="#666")
+            self.rec_label.config(text="○ Paused — nothing is being read or sent", foreground=ui.DANGER_TEXT)
         elif self.keys_ok is None:
-            self.rec_label.config(text="… Starting keyboard listener", foreground="#666")
+            self.rec_label.config(text="… Starting keyboard listener", foreground=ui.MUTED)
         else:
             extra = f" · {self.key_stats}" if self.key_stats else ""
-            self.rec_label.config(text="● Reading Roblox chat" + extra, foreground="#0a7a2f")
-        self.pause_btn.config(text="Resume" if self.cfg.paused else "Pause")
+            self.rec_label.config(text="● Reading Roblox chat" + extra, foreground=ui.SUCCESS)
+        # Paused is obvious: a red outline on the status bar and a green Resume button.
+        self.pause_btn.config(
+            text="Resume" if self.cfg.paused else "Pause", variant="success" if self.cfg.paused else "secondary"
+        )
+        self.status_card.set_border(ui.DANGER if self.cfg.paused else ui.BORDER)
 
-        # Rebuilding the list clears its selection, so only do it when the lobbies really changed.
+        # Only rebuild the lobby rows and chat tabs when the lobbies really changed.
         if self._shown_lobbies != self.cfg.lobbies:
-            selected = self._selected_lobby()
-            self.lobby_list.delete(0, tk.END)
-            for code in self.cfg.lobbies:
-                self.lobby_list.insert(tk.END, code)
-            if selected in self.cfg.lobbies:
-                self.lobby_list.selection_set(self.cfg.lobbies.index(selected))
+            self._render_lobby_rows()
             self._shown_lobbies = list(self.cfg.lobbies)
             self.overlay.set_lobbies(self.cfg.lobbies)  # one chat tab per lobby
             self._sync_tab_buttons()
@@ -439,12 +642,12 @@ class App:
                 self.overlay.reset()
 
     def _status(self, text, error=False):
-        self.last_label.config(text=text, foreground="#b00" if error else "")
+        self.last_label.config(text=text, foreground=ui.DANGER_TEXT if error else ui.MUTED)
 
     # ---------- overlay ----------
 
     def _overlay_status(self, text, error=False):
-        self.overlay_label.config(text=text, foreground="#b00" if error else "#666")
+        self.overlay_label.config(text=text, foreground=ui.DANGER_TEXT if error else ui.MUTED)
         if error:
             self._status(text, error=True)
         self._sync_overlay_ui()
@@ -453,12 +656,12 @@ class App:
         ov = getattr(self, "overlay", None)
         on = bool(ov and ov.enabled)
         editing = bool(ov and ov.edit_mode)
-        self.overlay_btn.config(text="Hide overlay" if on else "Show overlay")
-        self.overlay_edit_btn.config(text="Done" if editing else "Adjust panel")
+        self.overlay_btn.config(text="Hide overlay" if on else "Show overlay", variant="secondary" if on else "primary")
+        self.overlay_edit_btn.config(text="Done" if editing else "Adjust panel", variant="success" if editing else "secondary")
         if editing:
-            self.overlay_adjust.grid()
+            self.overlay_adjust.pack(fill="x", pady=(14, 0), before=self.overlay_label)
         else:
-            self.overlay_adjust.grid_remove()
+            self.overlay_adjust.pack_forget()
 
     def _toggle_overlay(self):
         self.overlay.set_enabled(not self.overlay.enabled)
@@ -470,7 +673,7 @@ class App:
         if not overlay_mod.app_in_front():
             # Windows: creating the overlay windows while Roblox is in front could take focus from it.
             # Wait until this window is in front again (or the player clicks Show overlay).
-            self.overlay_label.config(text="Overlay: starts when this window is in front", foreground="#666")
+            self.overlay_label.config(text="Overlay: starts when this window is in front", foreground=ui.MUTED)
             self.root.after(1000, self._overlay_on_at_launch)
             return
         self.overlay.set_enabled(True)
@@ -700,28 +903,15 @@ class App:
             self.cfg.save()
         self._refresh()
 
-    def _selected_lobby(self):
-        sel = self.lobby_list.curselection()
-        if not sel:
-            return None
-        code = self.lobby_list.get(sel[0])
-        return code if code in self.cfg.lobbies else None
-
-    def _leave_lobby(self):
-        code = self._selected_lobby()
-        if not code:
-            self._status("Select a lobby first.", error=True)
+    def _leave_lobby(self, code):
+        if code not in self.cfg.lobbies:
             return
         self.cfg.lobbies.remove(code)
         self.cfg.save()
         self._refresh()
         self._status(f"Left lobby {code}.")
 
-    def _copy_code(self):
-        code = self._selected_lobby()
-        if not code:
-            self._status("Select a lobby first.", error=True)
-            return
+    def _copy_code(self, code):
         self._copy(code)
         self._status(f"Copied {code}.")
 
@@ -742,13 +932,23 @@ class App:
             self.discord_label.config(
                 text=f"Discord: linked as {name}"
                 + (f" · checked in to {checked_in}" if checked_in else (f" · /checkin in {where} for server threads" if where else " · none of your servers use Jeeb Tool Relay yet")),
-                foreground="#0a7a2f",
+                foreground=ui.SUCCESS,
             )
-            self.link_btn.config(text="Re-link")
+            self.link_btn.config(text="Re-link", variant="secondary")
             if not getattr(self, "_linked", False) or was_waiting:
                 self._linked = True
                 self._presence_sent = None  # send where we are now, so threads appear straight away
                 self._maybe_presence()
+
+    def _set_window_icon(self, root):
+        """The app's logo on its window and in the Windows taskbar (the Mac Dock uses the .icns in the bundle)."""
+        path = _asset_path("icon-256.png")
+        if path:
+            try:
+                self._icon = tk.PhotoImage(file=path)
+                root.iconphoto(True, self._icon)
+            except tk.TclError:
+                pass
 
     def _presence_heartbeat(self):
         """Every few minutes, tells the relay we're still in this Roblox server, so its thread isn't cleaned up."""
@@ -797,12 +997,12 @@ class App:
         if url:
             webbrowser.open(url)
             self.discord_label.config(
-                text=f"Log in with Discord in your browser. (Or type  /link {code}  in a server with the bot.)", foreground=""
+                text=f"Log in with Discord in your browser. (Or type  /link {code}  in a server with the bot.)", foreground=ui.TEXT
             )
             self._status("Finish in your browser: click Authorize on the Discord page.")
         else:
             self.discord_label.config(
-                text=f"In Discord, type  /link {code}  (copied). Expires in {seconds // 60} min.", foreground=""
+                text=f"In Discord, type  /link {code}  (copied). Expires in {seconds // 60} min.", foreground=ui.TEXT
             )
             self._status("Paste the copied /link command into any channel of the Discord server.")
         # Check every few seconds until the link shows up or the code expires.
@@ -897,13 +1097,13 @@ class App:
         if is_mine(m, self.state.user_id):
             tags.append("mine")
         before, name, after = feed_line_parts(m)
-        return [(before, tuple(tags)), (name, (*tags, self._name_tag(name_color(m)))), (after, tuple(tags))]
+        return [(before, ("meta", *tags)), (name, (*tags, self._name_tag(name_color(m)))), (after, tuple(tags))]
 
     def _name_tag(self, hex_color):
         tag = "name" + hex_color.lstrip("#")
         if tag not in self._name_tags:
             self._name_tags.add(tag)
-            self.chat.tag_configure(tag, foreground=readable_on_light(hex_color))
+            self.chat.tag_configure(tag, foreground=readable_on_dark(hex_color), font=self.bold_font)
         return tag
 
     def _append_chat(self, msgs):
@@ -920,6 +1120,7 @@ class App:
         if lines > MAX_CHAT_LINES:
             self.chat.delete("1.0", f"{lines - MAX_CHAT_LINES + 1}.0")
         self.chat.configure(state="disabled")
+        self._update_chat_empty()
         if at_bottom:
             self.chat.see("end")
 
@@ -927,7 +1128,7 @@ class App:
         self.chat.configure(state="normal")
         self.chat.delete("1.0", "end")
         self.chat.configure(state="disabled")
-        self._append_chat(list(self.chat_msgs))
+        self._append_chat(list(self.chat_msgs))  # also shows the empty-chat text when nothing is left
         self.chat.see("end")
         self.overlay.refresh_panel(list(self.chat_msgs))
 
@@ -951,13 +1152,12 @@ class App:
         self._tab_buttons_key = key
         for w in self.tab_bar.winfo_children():
             w.destroy()
-        ttk.Label(self.tab_bar, text="Chat").grid(row=0, column=0, padx=(0, 6))
-        for i, (tab, label, unread, _sel) in enumerate(items):
-            text = f"{label} ({badge_text(unread)})" if unread else label
-            ttk.Radiobutton(
-                self.tab_bar, text=text, value=tab, variable=self.tab_var, style="Toolbutton",
-                command=lambda t=tab: self._pick_tab(t),
-            ).grid(row=0, column=1 + i, padx=1)
+        for tab, label, unread, selected in items:
+            ui.RoundButton(
+                self.tab_bar, text=label, command=lambda t=tab: self._pick_tab(t), badge=unread,
+                variant="chip_on" if selected else "chip", height=32, radius=16, padx=16,
+                font=self.fonts["body_bold"],
+            ).pack(side="left", padx=(0, 6))
 
     def _pick_tab(self, tab):
         if not self.overlay.select_tab(tab):
@@ -979,7 +1179,7 @@ class App:
         self._show_profile_picture()
 
     def _profile_status(self, text, error=False):
-        self.profile_label.config(text=text, foreground="#b00" if error else "#666")
+        self.profile_label.config(text=text, foreground=ui.DANGER_TEXT if error else ui.MUTED)
 
     def _profile_user(self, action):
         uid = self.state.user_id
@@ -993,9 +1193,8 @@ class App:
 
     def _show_swatch_choice(self):
         chosen = self.profile.get("color") or ""
-        for key, c in self.swatches.items():
-            on = key == chosen
-            c.itemconfigure("box", outline="#111111" if on else "#888888", width=3 if on else 1)
+        for key, sw in self.swatches.items():
+            sw.set_selected(key == chosen)
 
     def _pick_color(self, key):
         uid = self._profile_user("colour")
@@ -1079,13 +1278,9 @@ class App:
             self._show_picture_bytes(png)
 
     def _show_picture_bytes(self, png):
-        try:
-            img = tk.PhotoImage(master=self.root, data=base64.b64encode(png).decode("ascii"))
-        except tk.TclError:
+        img = ui.photo_from_png(self.root, png, size=64, round_bg=ui.SURFACE)
+        if img is None:
             return
-        factor = max(1, round(max(img.width(), img.height()) / 48))
-        if factor > 1:
-            img = img.subsample(factor)
         self._preview_image = img
         self.picture_label.config(image=img)
 
@@ -1100,6 +1295,23 @@ class App:
             self.ui_queue.put(lambda: done(result))
 
         threading.Thread(target=runner, daemon=True).start()
+
+
+def _asset_path(name):
+    """A file from client/assets (inside the frozen app: next to the bundled code), or None."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (
+        os.path.join(getattr(sys, "_MEIPASS", ""), "assets", name),
+        os.path.join(here, "..", "assets", name),
+    ):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _app_version():
+    """Shown in the sidebar when the package sets __version__."""
+    return str(getattr(sys.modules.get(__package__ or ""), "__version__", "") or "")
 
 
 def _lookup_username(user_id):

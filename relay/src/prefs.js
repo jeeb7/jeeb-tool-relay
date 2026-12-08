@@ -6,23 +6,39 @@
 //   DELETE /profile/avatar?userId=<id>        back to the Roblox headshot            (X-App-Key)
 //   GET    /avatar/<userId>/<hash>.<ext>      the picture itself (public: Discord fetches it)
 //
-// Colours are Roblox's classic chat name colours. Discord webhooks can't colour a name, so in Discord
-// the colour shows as a matching square in front of the name ("🟦 Aria (Player123)"); the app and the
-// overlay draw the name itself in that colour.
+// Colours are the 8 text colours Discord can show (its "ansi" code blocks). Webhook names can't be
+// coloured, so a player who picks one has their messages posted as a one-line ansi block with their
+// name in that colour; the app and the overlay draw the name in the same shade. No colour = a normal
+// message. (Discord's phone app shows ansi blocks without colour.)
 //
 // Pictures are stored in D1 (small: the app sends 128x128) and served from here, so no extra service
 // is needed. Like everything else, the relay trusts the Roblox user id the app sends.
 
+// Hex = how Discord draws each ansi colour; ansi = the foreground code.
 export const NAME_COLORS = {
-  red: { hex: "#FD2943", emoji: "🟥" },
-  blue: { hex: "#01A2FF", emoji: "🟦" },
-  green: { hex: "#02B857", emoji: "🟩" },
-  purple: { hex: "#6B327C", emoji: "🟪" },
-  orange: { hex: "#DA8541", emoji: "🟧" },
-  yellow: { hex: "#F5CD30", emoji: "🟨" },
-  pink: { hex: "#E8BAC8", emoji: "🩷" },
-  tan: { hex: "#D7C59A", emoji: "🟫" },
+  red: { hex: "#DC322F", ansi: 31 },
+  yellow: { hex: "#B58900", ansi: 33 },
+  green: { hex: "#859900", ansi: 32 },
+  cyan: { hex: "#2AA198", ansi: 36 },
+  blue: { hex: "#268BD2", ansi: 34 },
+  pink: { hex: "#D33682", ansi: 35 },
+  white: { hex: "#FFFFFF", ansi: 37 },
+  gray: { hex: "#4F545C", ansi: 30 },
 };
+// Colours from before v0.3.1 (Roblox's palette), read as the nearest Discord one.
+const OLD_COLORS = { purple: "pink", orange: "yellow", tan: "white" };
+function colorKey(c) {
+  const k = OLD_COLORS[c] ?? c;
+  return NAME_COLORS[k] ? k : "";
+}
+
+// One line of Discord ansi: the name bold in the player's colour, then the message.
+// Code blocks show text literally (no markdown, no mentions); a ``` in the text is broken up so it can't end the block.
+export function ansiLine(colorKeyName, label, body) {
+  const code = NAME_COLORS[colorKeyName]?.ansi;
+  const safe = (s) => String(s).replace(/\u001b/g, "").replace(/```/g, "`\u200b``");
+  return "```ansi\n\u001b[1;" + code + "m" + safe(label) + "\u001b[0m: " + safe(body) + "\n```";
+}
 
 const MAX_AVATAR_BYTES = 300 * 1024;
 const AVATAR_UPLOADS_PER_HOUR = 6;
@@ -38,20 +54,19 @@ function sniff(b) {
   return null;
 }
 
-// -> { color: "blue"|"" , hex, emoji, avatarHash, avatarExt } ; never throws on a missing table
+// -> { color: "blue"|"" , hex, avatarHash, avatarExt } ; never throws on a missing table
 export async function getPrefs(env, userId) {
   try {
     const row = await env.DB.prepare("SELECT color, avatar_hash, avatar_ext FROM user_prefs WHERE user_id = ?").bind(userId).first();
-    const c = NAME_COLORS[row?.color] ? row.color : "";
+    const c = colorKey(row?.color);
     return {
       color: c,
       hex: c ? NAME_COLORS[c].hex : null,
-      emoji: c ? NAME_COLORS[c].emoji : "",
       avatarHash: row?.avatar_hash || null,
       avatarExt: row?.avatar_ext || null,
     };
   } catch (err) {
-    if (String(err).includes("no such table")) return { color: "", hex: null, emoji: "", avatarHash: null, avatarExt: null };
+    if (String(err).includes("no such table")) return { color: "", hex: null, avatarHash: null, avatarExt: null };
     throw err;
   }
 }
@@ -71,7 +86,7 @@ export async function colorsFor(env, userIds) {
       .bind(...ids)
       .all();
     const out = {};
-    for (const r of results ?? []) if (NAME_COLORS[r.color]) out[r.user_id] = NAME_COLORS[r.color].hex;
+    for (const r of results ?? []) if (colorKey(r.color)) out[r.user_id] = NAME_COLORS[colorKey(r.color)].hex;
     return out;
   } catch (err) {
     if (String(err).includes("no such table")) return {};
