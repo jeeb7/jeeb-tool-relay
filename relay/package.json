@@ -1,0 +1,15 @@
+{
+  "name": "roblox-chat-relay",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "deploy": "wrangler deploy",
+    "db:init": "wrangler d1 execute roblox-chat-relay --remote --file=schema.sql",
+    "db:init:local": "wrangler d1 execute roblox-chat-relay --local --file=schema.sql",
+    "dev:test": "wrangler dev --local --test-scheduled",
+    "test:local": "python3 test/test_relay.py"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

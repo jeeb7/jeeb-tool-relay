@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+client/build/
+client/dist/
+*.spec
+client/chatrelay/defaults.json

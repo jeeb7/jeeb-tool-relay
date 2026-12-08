@@ -1,0 +1,31 @@
+name = "roblox-chat-relay"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "roblox-chat-relay"
+# Paste the id that `npx wrangler d1 create roblox-chat-relay` prints:
+database_id = "e86e0dd0-1e4d-4b35-acf2-f79d78e4b89a"
+
+# Hourly cleanup: prunes history older than 24h, rate rows older than 1h, profiles unused for 30 days.
+[triggers]
+crons = ["17 * * * *"]
+
+# Secrets (set with `npx wrangler secret put NAME`, never put them in this file):
+#   WEBHOOK_URL  - the Discord webhook of your forum channel
+#   APP_KEY      - any long random string; the same value goes in client/chatrelay/defaults.json
+#   ADMIN_KEY    - optional; enables /admin/* (header X-Admin-Key). Unset = those endpoints return 404.
+#                  Must be at least 16 characters and different from APP_KEY, otherwise it is ignored (404).
+#
+# Optional plain vars:
+#   FILTER_WORDS   - extra filtered words on top of the D1 filter_words table (comma separated)
+#   NEW_THREAD_MAX - global cap on new Discord threads per 10 minutes (default 40). Each user gets at most
+#                    4 and each IP (IPv6: each /64) at most 8 of those first.
+#   DISCORD_APP_ID - the bot's Application ID (public, not a secret)
+# More secrets for communities (Discord servers that add the bot and run /setup):
+#   DISCORD_PUBLIC_KEY, DISCORD_BOT_TOKEN, DISCORD_CLIENT_SECRET
+[vars]
+DISCORD_APP_ID = "1579698542166020138"
+# FILTER_WORDS = "word1,word2"
+# NEW_THREAD_MAX = "40"

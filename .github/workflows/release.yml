@@ -1,0 +1,82 @@
+# Builds the Mac and Windows apps and attaches them to a GitHub Release.
+# Runs when you push a tag like v0.1.0 (or by hand from the Actions tab).
+#
+# Needs two repository secrets (Settings -> Secrets and variables -> Actions):
+#   RELAY_URL  the relay address, e.g. https://roblox-chat-relay.<you>.workers.dev
+#   APP_KEY    the relay's APP_KEY
+# They are written into the app at build time. Note that anyone who downloads the app can dig the
+# app key out of it; the relay's rate limits, blocking and new-thread caps are what protect it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            asset: RobloxChatRelay-mac-apple-silicon.zip
+          - os: macos-15-intel
+            asset: RobloxChatRelay-mac-intel.zip
+          - os: windows-latest
+            asset: RobloxChatRelay-windows.zip
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Write relay settings into the app
+        shell: bash
+        env:
+          RELAY_URL: ${{ secrets.RELAY_URL }}
+          APP_KEY: ${{ secrets.APP_KEY }}
+        run: |
+          if [ -z "$RELAY_URL" ] || [ -z "$APP_KEY" ]; then
+            echo "::error::Set the RELAY_URL and APP_KEY repository secrets first."
+            exit 1
+          fi
+          python3 -c 'import json,os; json.dump({"relay_url": os.environ["RELAY_URL"], "app_key": os.environ["APP_KEY"]}, open("chatrelay/defaults.json","w"))'
+
+      - name: Tests
+        shell: bash
+        run: uv run --python 3.12 python -m unittest discover -s tests -t .
+
+      - name: Build (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          ./build_mac.sh
+          ditto -c -k --keepParent "dist/Roblox Chat Relay.app" "${{ matrix.asset }}"
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          uv run --python 3.12 --with pynput --with pyinstaller pyinstaller --noconfirm --onedir --windowed `
+            --name "Roblox Chat Relay" `
+            --add-data "chatrelay\defaults.json;chatrelay" `
+            --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 `
+            run.py
+          Compress-Archive -Path "dist\Roblox Chat Relay" -DestinationPath "${{ matrix.asset }}"
+
+      - name: Keep the build (Actions tab)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: client/${{ matrix.asset }}
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: client/${{ matrix.asset }}
