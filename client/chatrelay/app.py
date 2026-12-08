@@ -16,6 +16,7 @@ from tkinter import messagebox, ttk
 from . import keys
 from .capture import ChatCapture
 from .config import MAX_RECENT_SCENES, Config
+from .net import ssl_context
 from .relay import RelayClient, RelayError
 from .robloxlog import LogWatcher, RobloxState
 
@@ -720,7 +721,7 @@ def _lookup_username(user_id):
         req = urllib.request.Request(
             f"https://users.roblox.com/v1/users/{user_id}", headers={"user-agent": "RobloxChatRelay/1.0"}
         )
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=10, context=ssl_context()) as r:
             return json.loads(r.read()).get("name", "")
     except Exception:
         return ""

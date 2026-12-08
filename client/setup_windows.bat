@@ -11,7 +11,7 @@ if errorlevel 1 (
 set "PATH=%USERPROFILE%\.local\bin;%PATH%"
 
 echo Building the app ^(takes a minute the first time^)...
-uv run --python 3.12 --with pynput --with pyinstaller pyinstaller --noconfirm --onedir --windowed ^
+uv run --python 3.12 --with pynput --with pyinstaller --with certifi pyinstaller --noconfirm --onedir --windowed ^
   --name "Roblox Chat Relay" ^
   --add-data "chatrelay\defaults.json;chatrelay" ^
   --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 ^

@@ -136,7 +136,7 @@ class RelayClientTests(unittest.TestCase):
         self.requests = []
 
     def _fake(self, reply):
-        def urlopen(req, timeout=None):
+        def urlopen(req, timeout=None, **kwargs):
             self.requests.append(req)
             return _Reply(json.dumps(reply).encode())
 
@@ -179,7 +179,7 @@ class RelayClientTests(unittest.TestCase):
             def read(self, *a):
                 raise http.client.IncompleteRead(b"")
 
-        def urlopen(req, timeout=None):
+        def urlopen(req, timeout=None, **kwargs):
             raise urllib.error.HTTPError(req.full_url, 500, "err", {}, Broken())
 
         with mock.patch.object(relay.urllib.request, "urlopen", urlopen):

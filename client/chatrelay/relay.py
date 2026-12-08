@@ -6,6 +6,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .net import ssl_context
+
 TIMEOUT = 15
 
 
@@ -33,7 +35,7 @@ class RelayClient:
                     "user-agent": "RobloxChatRelay/1.0",
                 },
             )
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            with urllib.request.urlopen(req, timeout=TIMEOUT, context=ssl_context()) as r:
                 reply = json.loads(r.read() or b"{}")
             if not isinstance(reply, dict):
                 raise RelayError("Unexpected reply from relay")
