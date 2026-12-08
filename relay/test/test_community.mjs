@@ -238,7 +238,7 @@ try {
   r = await fetch(`${BASE}/oauth/callback?code=goodA&state=${j.code}`);
   check("callback: code can't be reused", r.status === 400);
   r = await fetch(`${BASE}/oauth/callback?error=access_denied&state=ABCDEF`);
-  check("callback: cancel shows a friendly page", r.status === 200 && /cancelled/.test(await r.text()));
+  check("callback: cancel shows a friendly page and is noted", r.status === 200 && /cancelled/.test(await r.text()) && /access_denied/.test(sql("SELECT value FROM settings WHERE key = 'oauth_last_error'")[0]?.value ?? ""));
   r = await fetch(`${BASE}/oauth/callback?code=<script>&state=<b>`);
   check("callback: junk refused", r.status === 400);
   j = await (await app("/link/status?userId=101")).json();

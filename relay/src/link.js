@@ -114,7 +114,10 @@ export async function oauthStart(url, env) {
 
 export async function oauthCallback(url, env) {
   if (!oauthReady(env)) return page("Discord login isn't set up on this relay yet.", 404);
-  if (url.searchParams.get("error")) return page("You cancelled the Discord login. Nothing was changed.", 200);
+  if (url.searchParams.get("error")) {
+    await noteOauthError(env, `authorize: ${String(url.searchParams.get("error")).slice(0, 60)} ${String(url.searchParams.get("error_description") ?? "").slice(0, 120)}`);
+    return page("You cancelled the Discord login, or Discord refused it. Nothing was changed. Try <b>Link Discord</b> again.", 200);
+  }
   const code = (url.searchParams.get("state") ?? "").toUpperCase();
   const grant = url.searchParams.get("code") ?? "";
   if (!LINK_CODE_RE.test(code) || !grant) return page("That login link is broken. Try <b>Link Discord</b> in the app again.", 400);
@@ -129,7 +132,10 @@ export async function oauthCallback(url, env) {
   });
   if (!tok?.access_token) return page("Discord didn't accept the login. Try <b>Link Discord</b> in the app again.", 502);
   const me = await userApi(env, tok.access_token, "/users/@me");
-  if (!me?.id) return page("Couldn't read your Discord account. Try again.", 502);
+  if (!me?.id) {
+    await noteOauthError(env, "users/@me failed");
+    return page("Couldn't read your Discord account. Try again.", 502);
+  }
 
   const name = me.global_name || me.username || me.id;
   await saveLink(env, code, row.user_id, me.id, name);
@@ -190,12 +196,27 @@ async function tokenRequest(env, fields) {
       signal: AbortSignal.timeout(5000),
     });
     const body = await r.json().catch(() => null);
-    if (!r.ok) console.error("oauth token", r.status, body?.error);
+    if (!r.ok) {
+      console.error("oauth token", r.status, body?.error);
+      await noteOauthError(env, `${fields.grant_type}: ${r.status} ${body?.error ?? ""} ${body?.error_description ?? ""}`);
+    }
     return r.ok ? body : null;
   } catch (err) {
     console.error("oauth token", String(err));
     return null;
   }
+}
+
+// Last Discord login problem, kept in settings (key oauth_last_error) so it can be checked later.
+// Discord's error codes only (e.g. invalid_client, invalid_grant), never tokens or secrets.
+async function noteOauthError(env, what) {
+  try {
+    await env.DB.prepare(
+      "INSERT INTO settings (key, value) VALUES ('oauth_last_error', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+      .bind(`${new Date().toISOString()} ${what}`.slice(0, 300))
+      .run();
+  } catch {}
 }
 
 async function userApi(env, accessToken, path) {
