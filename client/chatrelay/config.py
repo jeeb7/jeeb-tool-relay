@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sys
 from dataclasses import asdict, dataclass, field
 
@@ -21,7 +22,8 @@ from .overlay_core import (
     valid_tab,
 )
 
-APP_NAME = "RobloxChatRelay"
+APP_NAME = "JeebToolRelay"
+OLD_APP_NAME = "RobloxChatRelay"  # the app's name before v0.3: its settings are moved over once
 MAX_RECENT_SCENES = 8
 
 
@@ -37,7 +39,15 @@ def config_path():
         root = os.path.expanduser("~/Library/Application Support")
     else:
         root = os.path.expanduser("~/.config")
-    return os.path.join(root, APP_NAME, "config.json")
+    path = os.path.join(root, APP_NAME, "config.json")
+    old = os.path.join(root, OLD_APP_NAME, "config.json")
+    if not os.path.exists(path) and os.path.exists(old):
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            shutil.copyfile(old, path)
+        except OSError:
+            pass
+    return path
 
 
 def load_defaults():

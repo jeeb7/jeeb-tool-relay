@@ -22,6 +22,10 @@ const SUPPRESS_EMBEDS = 4;
 const API_TIMEOUT_MS = 5000;
 const MAX_WAIT_MS = 2000;
 export const SERVER_THREAD_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+export const CHECKIN_MS = 24 * 60 * 60 * 1000; // /checkin lasts this long
+export const SERVER_IDLE_MS = 30 * 60_000; // a Roblox server with no app user seen for this long counts as empty
+const SERVER_THREAD_MIN_AGE_MS = 5 * 60_000; // never delete a thread younger than this
+const SWEEP_MAX = 40; // threads deleted per cleanup run (Workers' subrequest limit is 50)
 
 // Permissions the bot asks for when it is added (see /invite).
 export const BOT_PERMISSIONS =
@@ -82,7 +86,7 @@ export function bot(env, method, path, body, deadline) {
       headers: {
         authorization: `Bot ${env.DISCORD_BOT_TOKEN}`,
         "content-type": "application/json",
-        "user-agent": "RobloxChatRelay (https://github.com, 1.0)",
+        "user-agent": "DiscordBot (https://github.com/jeeb7/jeeb-tool-relay, 1.0)",
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     },
@@ -107,16 +111,19 @@ function webhookPost(env, guild, payload, threadId, deadline) {
 export async function communitiesFor(env, userId) {
   if (!env.DISCORD_BOT_TOKEN) return [];
   try {
+    // The community the player is checked in to (/checkin) comes first, so the cap never drops it.
     const { results } = await env.DB.prepare(
-      `SELECT l.discord_id, g.guild_id, g.channel_id, g.webhook_id, g.webhook_token, g.name
+      `SELECT l.discord_id, g.guild_id, g.channel_id, g.webhook_id, g.webhook_token, g.name,
+              CASE WHEN c.guild_id = g.guild_id THEN 1 ELSE 0 END AS checked_in
          FROM discord_links l
          JOIN user_guilds ug ON ug.discord_id = l.discord_id
          JOIN guilds g ON g.guild_id = ug.guild_id
+         LEFT JOIN checkins c ON c.discord_id = l.discord_id AND c.until_at > ?
         WHERE l.user_id = ?
-        ORDER BY g.created_at
+        ORDER BY checked_in DESC, g.created_at
         LIMIT ?`,
     )
-      .bind(userId, MAX_COMMUNITIES)
+      .bind(Date.now(), userId, MAX_COMMUNITIES)
       .all();
     return results ?? [];
   } catch (err) {
@@ -217,6 +224,94 @@ export async function removeGuild(env, guildId) {
   ]);
 }
 
+// ---------- check-in and empty servers ----------
+
+// A Roblox server only gets a new thread in the community the player is checked in to (/checkin).
+// Elsewhere their chat goes only into a thread that already exists (someone checked in there made it).
+// Lobbies are joined on purpose, so they keep getting threads everywhere.
+export const NOT_CHECKED_IN = "no thread here (/checkin to start one)";
+function mayCreate(g, key) {
+  return !key.startsWith("server:") || g.checked_in === 1;
+}
+
+export async function checkIn(env, discordId, guildId) {
+  const until = Date.now() + CHECKIN_MS;
+  await env.DB.prepare(
+    `INSERT INTO checkins (discord_id, guild_id, until_at) VALUES (?, ?, ?)
+     ON CONFLICT(discord_id) DO UPDATE SET guild_id = excluded.guild_id, until_at = excluded.until_at`,
+  )
+    .bind(discordId, guildId, until)
+    .run();
+  return until;
+}
+
+export async function checkOut(env, discordId) {
+  const r = await env.DB.prepare("DELETE FROM checkins WHERE discord_id = ? AND until_at > ?").bind(discordId, Date.now()).run();
+  return r.meta.changes > 0;
+}
+
+// -> { guildId, name, until } or null
+export async function checkedIn(env, discordId) {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT c.guild_id, c.until_at, g.name FROM checkins c LEFT JOIN guilds g ON g.guild_id = c.guild_id
+        WHERE c.discord_id = ? AND c.until_at > ?`,
+    )
+      .bind(discordId, Date.now())
+      .first();
+    return row ? { guildId: row.guild_id, name: row.name || "a Discord server", until: row.until_at } : null;
+  } catch (err) {
+    if (String(err).includes("no such table")) return null;
+    throw err;
+  }
+}
+
+// Where each app user is right now: the app reports it (presence, and every message). serverKey null = not in a game.
+export async function notePresence(env, userId, serverKey) {
+  try {
+    const stmts = [env.DB.prepare("DELETE FROM server_presence WHERE user_id = ? AND job_key != ?").bind(userId, serverKey ?? "")];
+    if (serverKey)
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO server_presence (job_key, user_id, seen_at) VALUES (?, ?, ?)
+           ON CONFLICT(job_key, user_id) DO UPDATE SET seen_at = excluded.seen_at`,
+        ).bind(serverKey, userId, Date.now()),
+      );
+    await env.DB.batch(stmts);
+  } catch (err) {
+    if (!String(err).includes("no such table")) throw err;
+  }
+}
+
+// Cleanup: delete the Discord thread of every Roblox server nobody with the app is in any more.
+export async function sweepEmptyServerThreads(env, now = Date.now()) {
+  const out = { deleted: 0, failed: 0 };
+  try {
+    await env.DB.prepare("DELETE FROM server_presence WHERE seen_at < ?").bind(now - SERVER_IDLE_MS).run();
+    if (!env.DISCORD_BOT_TOKEN) return out;
+    const { results } = await env.DB.prepare(
+      `SELECT gt.guild_id, gt.key, gt.thread_id FROM guild_threads gt
+        WHERE gt.key LIKE 'server:%' AND gt.thread_id IS NOT NULL AND gt.claimed_at < ?
+          AND NOT EXISTS (SELECT 1 FROM server_presence sp WHERE sp.job_key = gt.key)
+        ORDER BY gt.claimed_at
+        LIMIT ?`,
+    )
+      .bind(now - SERVER_THREAD_MIN_AGE_MS, SWEEP_MAX)
+      .all();
+    for (const r of results ?? []) {
+      const res = await bot(env, "DELETE", `/channels/${r.thread_id}`);
+      // Gone already (10003), or no permission to delete it: either way stop tracking it.
+      if (res.ok || res.status === 404 || res.status === 403) {
+        await dropThread(env, r.guild_id, r.key, r.thread_id);
+        res.ok || res.status === 404 ? out.deleted++ : out.failed++;
+      } else out.failed++;
+    }
+  } catch (err) {
+    if (!String(err).includes("no such table")) throw err;
+  }
+  return out;
+}
+
 // ---------- posting a message ----------
 
 // targets: [{ key, makeName, afterCreate }]. Returns { "<guild name>": { "<key>": true|"<reason>" } }.
@@ -238,7 +333,10 @@ async function postOne(env, g, t, payload, deadline, allowNew) {
     const existing = await env.DB.prepare("SELECT thread_id FROM guild_threads WHERE guild_id = ? AND key = ?")
       .bind(g.guild_id, t.key)
       .first();
-    if (!existing?.thread_id && !(await allowNew(g.guild_id, t.key))) return "too many new threads";
+    if (!existing?.thread_id) {
+      if (!mayCreate(g, t.key)) return NOT_CHECKED_IN;
+      if (!(await allowNew(g.guild_id, t.key))) return "too many new threads";
+    }
     const th = await ensureThread(env, g, t.key, t.makeName, deadline, t.afterCreate);
     if (th.error) return th.error;
     await ensureMember(env, g, t.key, th.threadId, deadline);
@@ -270,6 +368,10 @@ export async function syncPresence(env, userId, targets, deadline, allowNew) {
       const existing = await env.DB.prepare("SELECT thread_id FROM guild_threads WHERE guild_id = ? AND key = ?")
         .bind(g.guild_id, t.key)
         .first();
+      if (!existing?.thread_id && !mayCreate(g, t.key)) {
+        res[t.key] = NOT_CHECKED_IN;
+        continue;
+      }
       if (!existing?.thread_id && !(await allowNew(g.guild_id, t.key))) {
         res[t.key] = "too many new threads";
         continue;
@@ -303,12 +405,12 @@ export async function setupGuild(env, guildId, guildName, channelOption, byUser)
     const made = await bot(env, "POST", `/guilds/${guildId}/channels`, {
       name: "roblox-chat",
       type: 0,
-      topic: "Roblox chat from the Chat Relay app. Each Roblox server and lobby gets a private thread; players are added to the ones they are in.",
+      topic: "Roblox chat from the Jeeb Tool Relay app. Each Roblox server and lobby gets a private thread; players are added to the ones they are in.",
     });
     if (!made.ok) return `I couldn't create a channel (${reason(made)}). Give me the **Manage Channels** permission, or run \`/setup channel:\` with a channel I can use.`;
     channelId = made.body.id;
   }
-  const hook = await bot(env, "POST", `/channels/${channelId}/webhooks`, { name: "Chat Relay" });
+  const hook = await bot(env, "POST", `/channels/${channelId}/webhooks`, { name: "Jeeb Tool Relay" });
   if (!hook.ok || !hook.body?.token)
     return `I couldn't make a webhook in <#${channelId}> (${reason(hook)}). I need **Manage Webhooks**, **Create Private Threads**, **Manage Threads**, **Send Messages** and **Send Messages in Threads** there.`;
 
@@ -325,17 +427,18 @@ export async function setupGuild(env, guildId, guildName, channelOption, byUser)
     .run();
   await bot(env, "POST", `/channels/${channelId}/messages`, {
     content:
-      "**Roblox Chat Relay is set up here.**\n" +
-      "1. Download the Chat Relay app and enter your RP name.\n" +
+      "**Jeeb Tool Relay is set up here.**\n" +
+      "1. Download the Jeeb Tool Relay app and enter your RP name.\n" +
       "2. Click **Link Discord** in the app and log in with Discord.\n" +
-      "3. Join a Roblox game: you'll be added to a private thread for that server here, and for any lobby you join.",
+      "3. Type **/checkin** here (lasts 24 hours).\n" +
+      "4. Join a Roblox game: your server gets a private thread here, and so does any lobby you join. Empty servers' threads are tidied away by themselves.",
     allowed_mentions: { parse: [] },
     flags: SUPPRESS_EMBEDS,
   });
   return `Done! Chat goes to <#${channelId}>. Players link once with **Link Discord** in the app; anyone in this server who links is added automatically.`;
 }
 
-export async function guildStatus(env, guildId) {
+export async function guildStatus(env, guildId, discordId) {
   const g = await env.DB.prepare("SELECT channel_id FROM guilds WHERE guild_id = ?").bind(guildId).first();
   if (!g) return "This server isn't set up yet. An admin can run **/setup**.";
   const n = await env.DB.prepare(
@@ -343,7 +446,13 @@ export async function guildStatus(env, guildId) {
   )
     .bind(guildId)
     .first();
-  return `Set up: chat goes to <#${g.channel_id}>. Linked players in this server: **${n?.n ?? 0}**.`;
+  const c = discordId ? await checkedIn(env, discordId) : null;
+  const you = !c
+    ? "You're not checked in anywhere: **/checkin** here to get threads for your Roblox servers."
+    : c.guildId === guildId
+      ? `You're checked in here until <t:${Math.floor(c.until / 1000)}:t>.`
+      : `You're checked in to **${c.name}** until <t:${Math.floor(c.until / 1000)}:t>.`;
+  return `Set up: chat goes to <#${g.channel_id}>. Linked players in this server: **${n?.n ?? 0}**.\n${you}`;
 }
 
 export async function uninstallGuild(env, guildId) {

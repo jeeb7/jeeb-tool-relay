@@ -12,7 +12,7 @@ Safety rules every backend follows (and this module never asks them to break):
   * Roblox's window is only located through normal window-listing APIs (bounds, owner, front-most);
   * our overlay windows never take the mouse or the keyboard and never become the active/key
     window, so the player's typing keeps going to Roblox (and to our key capture's front-window check);
-  * our windows are honest about what they are: titled "Roblox Chat Relay overlay", sized to their
+  * our windows are honest about what they are: titled "Jeeb Tool Relay overlay", sized to their
     content (never a full-screen sheet over the game) and NEVER hidden from screen capture
     (no SetWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE, no NSWindowSharingNone): hiding an
     overlay from capture is a classic cheat trait and must not be added.
@@ -53,7 +53,7 @@ TAB_LEFT = 6
 TAB_BOTTOM = 4
 BADGE_H = 14
 BADGE_GAP = 4
-BRAND_W = 64  # room for the "Chat Relay" tag at the right end of the tab row
+BRAND_W = 92  # room for the "Jeeb Tool Relay" tag at the right end of the tab row
 BRAND_FONT = 10
 IDLE_TICK_MS = 200
 ANIM_TICK_MS = 40
@@ -86,10 +86,10 @@ MIN_BUBBLES, MAX_BUBBLES = 1, 6
 DEFAULT_OPACITY = 0.85
 MIN_OPACITY, MAX_OPACITY = 0.3, 1.0
 
-BRAND = "Chat Relay"
-BRAND_COLOR = "#3b82c4"  # the "Chat Relay" tag: coloured and bold so it never reads as Roblox's own text
-WINDOW_TITLE = "Roblox Chat Relay overlay"
-EDIT_LABEL = "Chat Relay panel - adjust it with the arrows in the app"
+BRAND = "Jeeb Tool Relay"
+BRAND_COLOR = "#3b82c4"  # the "Jeeb Tool Relay" tag: coloured and bold so it never reads as Roblox's own text
+WINDOW_TITLE = "Jeeb Tool Relay overlay"
+EDIT_LABEL = "Jeeb Tool Relay panel - adjust it with the arrows in the app"
 
 # Roblox's classic chat name colours, in Roblox's order (its default colour for a username indexes
 # this list), with the names the relay uses for them.

@@ -19,7 +19,7 @@ import os
 import time
 
 # Decisions only (which app was in front, why a key was used or ignored). Never the keys or text typed.
-DEBUG_LOG = os.path.expanduser("~/Library/Logs/RobloxChatRelay/keys-debug.log")
+DEBUG_LOG = os.path.expanduser("~/Library/Logs/JeebToolRelay/keys-debug.log")
 
 ROBLOX_BUNDLE_ID = "com.roblox.RobloxPlayer"
 KEY_RETURN, KEY_ENTER, KEY_ESC, KEY_BACKSPACE, KEY_SLASH = 36, 76, 53, 51, 44

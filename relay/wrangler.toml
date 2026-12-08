@@ -10,7 +10,7 @@ database_id = "e86e0dd0-1e4d-4b35-acf2-f79d78e4b89a"
 
 # Hourly cleanup: prunes history older than 24h, rate rows older than 1h, profiles unused for 30 days.
 [triggers]
-crons = ["17 * * * *"]
+crons = ["*/10 * * * *"]
 
 # Secrets (set with `npx wrangler secret put NAME`, never put them in this file):
 #   WEBHOOK_URL  - the Discord webhook of your forum channel

@@ -326,7 +326,7 @@ def t_lobbies():
     code = b.get("code")
     check("create lobby", s == 200 and code and set(b) == {"code"}, (s, b))
     p = log()[-1]["payload"]
-    check("lobby announce as Chat Relay, flags 4", p.get("flags") == 4 and p.get("username") == "Chat Relay"
+    check("lobby announce as Jeeb Tool Relay, flags 4", p.get("flags") == 4 and p.get("username") == "Jeeb Tool Relay"
           and p.get("thread_name") == f"Lobby {code}", p)
     s, b, _ = lobby(user="222", rp="B")
     code2 = b.get("code")
@@ -462,8 +462,8 @@ def t_join_link():
               first["payload"]["content"] == "hello new server" and first["payload"].get("thread_name"), first)
         check("relay post goes into the new thread", link["query"].get("thread_id") == tid, (link, tid))
         check("join link content + URL format", link["payload"]["content"] == f"[Join this server]({url})", link["payload"])
-        check("join link as 'Chat Relay', embeds suppressed, no mentions",
-              link["payload"].get("username") == "Chat Relay" and link["payload"].get("flags") == 4
+        check("join link as 'Jeeb Tool Relay', embeds suppressed, no mentions",
+              link["payload"].get("username") == "Jeeb Tool Relay" and link["payload"].get("flags") == 4
               and link["payload"].get("allowed_mentions") == {"parse": []} and "avatar_url" not in link["payload"], link["payload"])
         check("join link under 2000 chars", len(link["payload"]["content"]) < 2000)
     check("join link not stored in history", not sql("SELECT id FROM messages WHERE text LIKE '%Join this server%'"))

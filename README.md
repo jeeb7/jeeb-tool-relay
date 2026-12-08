@@ -1,30 +1,32 @@
-# Roblox Chat Relay
+# Jeeb Tool Relay
 
 Puts what players type in Roblox chat into Discord, with each player's **RP name**, Roblox username
 and avatar. Every Roblox server gets its own private Discord thread, and players can open **lobbies**
 (4-character codes) to talk across servers. Works in any Roblox game; the game doesn't need to support it.
 
+*Unofficial: not made by, endorsed by or affiliated with Roblox. For players 13 and older.*
+
 ```
-your Roblox chat ─► Chat Relay app ─► relay (Cloudflare) ─► private threads in each Discord community
+your Roblox chat ─► Jeeb Tool Relay app ─► relay (Cloudflare) ─► private threads in each Discord community
 ```
 
 ## Download
 
-**[Get the latest version](https://github.com/jeeb7/roblox-chat-relay/releases/latest)** (free):
+**[Get the latest version](https://github.com/jeeb7/jeeb-tool-relay/releases/latest)** (free):
 
 | | File |
 |---|---|
-| Windows 10/11 | `RobloxChatRelay-windows.zip` |
-| Mac with Apple chip (M1 or later) | `RobloxChatRelay-mac-apple-silicon.zip` |
-| Mac with Intel chip | `RobloxChatRelay-mac-intel.zip` |
+| Windows 10/11 | `JeebToolRelay-windows.zip` |
+| Mac with Apple chip (M1 or later) | `JeebToolRelay-mac-apple-silicon.zip` |
+| Mac with Intel chip | `JeebToolRelay-mac-intel.zip` |
 
 ### First open on Windows
-1. Right-click the zip, choose **Extract All**, open the folder and run **Roblox Chat Relay.exe**.
+1. Right-click the zip, choose **Extract All**, open the folder and run **Jeeb Tool Relay.exe**.
 2. If Windows says *"Windows protected your PC"*: click **More info**, then **Run anyway**.
    (The app isn't paid-signed, and it reads the keyboard, so Windows is cautious.)
 
 ### First open on Mac
-1. Double-click the zip, drag **Roblox Chat Relay** into **Applications**, and open it.
+1. Double-click the zip, drag **Jeeb Tool Relay** into **Applications**, and open it.
 2. If macOS says it *"can't be opened"*: open **System Settings → Privacy & Security**, scroll down
    and click **Open Anyway**.
 3. When asked, allow **Input Monitoring** (System Settings → Privacy & Security → Input Monitoring),
@@ -32,20 +34,23 @@ your Roblox chat ─► Chat Relay app ─► relay (Cloudflare) ─► private 
 
 ## For players
 
-1. Open the app and type your **RP name**.
+1. Open the app and type your **RP name**. You must be 13 or older (Discord's own age limit).
 2. Click **Link Discord** and log in with Discord in your browser (once).
-3. Play Roblox. Press `/` to chat, type, press Enter. In every Discord server you're in that uses
-   Chat Relay, you're added to a private thread for your Roblox server, and your message appears there.
-4. **New lobby** gives you a code to share; friends type it in **Join**. Your messages then also go to
+3. In the Discord server you play with, type **/checkin**. For 24 hours, each Roblox server you join
+   gets its own private thread there. (**/checkout** ends it early.)
+4. Play Roblox. Press `/` to chat, type, press Enter. Your message appears in your Roblox server's
+   thread. In your other Discord servers it only appears if a thread for that Roblox server is already
+   there (someone checked in there started it), so you never fill a server with threads nobody needs.
+5. **New lobby** gives you a code to share; friends type it in **Join**. Your messages then also go to
    the lobby's thread. **Leave** removes you from it.
-5. **Pause** stops everything instantly.
-6. **Name colour:** pick one of Roblox's 8 chat colours, or **Default** (the colour Roblox itself gives
+6. **Pause** stops everything instantly.
+7. **Name colour:** pick one of Roblox's 8 chat colours, or **Default** (the colour Roblox itself gives
    your username). It colours your name in the app and the overlay; in Discord it shows as a coloured
    square before your name.
-7. **Picture:** **Set picture…** uploads your own picture (PNG, JPEG, GIF or WebP; the app crops it
+8. **Picture:** **Set picture…** uploads your own picture (PNG, JPEG, GIF or WebP; the app crops it
    square and shrinks it to 128×128 first). **Use Roblox picture** goes back to your Roblox headshot.
    Discord shows the change on your next message.
-8. **Chat tabs:** above the chat list, pick **All**, **Server** or one of your lobbies to see just that
+9. **Chat tabs:** above the chat list, pick **All**, **Server** or one of your lobbies to see just that
    chat. A number shows how many new messages a tab you aren't looking at got.
 
 What the app reads: only your own keystrokes, only while Roblox is the front window, only from `/` to Enter.
@@ -53,18 +58,21 @@ It reads your Roblox user and server ID from Roblox's own log files. It never to
 
 ## For Discord server owners
 
-1. **[Add Chat Relay to your server](https://roblox-chat-relay.roblox-chat-relay.workers.dev/invite)**.
+1. **[Add Jeeb Tool Relay to your server](https://roblox-chat-relay.roblox-chat-relay.workers.dev/invite)**.
 2. In your server type **/setup** (needs *Manage Server*). The bot makes a `#roblox-chat` channel, or use
    `/setup channel:` to pick one.
 3. Tell your members to download the app and click **Link Discord**. That's it.
 
-Other commands: **/status**, **/remove** (stop posting here), **/link** and **/unlink** (players).
+Other commands: **/status**, **/remove** (stop posting here), **/filter**, and for players **/checkin**,
+**/checkout**, **/link** and **/unlink**.
 Each Roblox server and lobby gets a **private thread**: members only see the threads for the
 servers and lobbies they're in. Moderators with *Manage Threads* see all of them.
+A Roblox server's thread is deleted by itself once nobody with the app has been in that server for
+about half an hour. Lobby threads stay.
 
 ## Overlay (optional, off by default)
 
-**What it is:** a separate see-through window from the Chat Relay app that floats above Roblox, like a
+**What it is:** a separate see-through window from the Jeeb Tool Relay app that floats above Roblox, like a
 sticky note on your screen. It shows a chat panel where Roblox's own chat sits, and Roblox-style bubbles
 (picture, name, message) at the bottom-right for new messages from your server and lobbies. It never
 touches, reads or changes Roblox: it only asks your computer where the Roblox window is and whether
@@ -84,7 +92,7 @@ it's in front. It never takes your mouse clicks or typing. It's off until you cl
    (the click still goes through to Roblox, but it isn't on Roblox's chat bar so it doesn't open the chat
    box). Names are in each player's chat colour. The panel's dark background fades out after about
    10 seconds without new messages; the text stays.
-4. **Bubbles** fade after about 15 seconds, like Roblox's own (at most 3 at a time by default). Each carries a blue "Chat Relay" tag so it's clear
+4. **Bubbles** fade after about 15 seconds, like Roblox's own (at most 3 at a time by default). Each carries a blue "Jeeb Tool Relay" tag so it's clear
    they come from this app, not from Roblox. Links in messages show as `[link]`, and a name that
    pretends to be Roblox, a moderator or "System" is replaced by the sender's real Roblox username. Untick **Bubbles** or **Chat panel** to turn either off.
 5. **When it's visible:** only while Roblox is the window in front. It disappears when you switch apps

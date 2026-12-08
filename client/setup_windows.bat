@@ -1,5 +1,5 @@
 @echo off
-REM One-click: builds "Roblox Chat Relay.exe" on this PC and opens it.
+REM One-click: builds "Jeeb Tool Relay.exe" on this PC and opens it.
 REM Needs nothing installed first: it fetches uv (which brings its own Python 3.12).
 cd /d "%~dp0"
 
@@ -12,7 +12,7 @@ set "PATH=%USERPROFILE%\.local\bin;%PATH%"
 
 echo Building the app ^(takes a minute the first time^)...
 uv run --python 3.12 --with pynput --with pyinstaller --with certifi --with pillow pyinstaller --noconfirm --onedir --windowed ^
-  --name "Roblox Chat Relay" ^
+  --name "Jeeb Tool Relay" ^
   --add-data "chatrelay\defaults.json;chatrelay" ^
   --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 ^
   --hidden-import chatrelay.overlay_win --hidden-import PIL.Image --hidden-import PIL.ImageOps ^
@@ -25,6 +25,6 @@ if errorlevel 1 (
 )
 
 echo.
-echo Built: dist\Roblox Chat Relay\Roblox Chat Relay.exe
-start "" "dist\Roblox Chat Relay\Roblox Chat Relay.exe"
+echo Built: dist\Jeeb Tool Relay\Jeeb Tool Relay.exe
+start "" "dist\Jeeb Tool Relay\Jeeb Tool Relay.exe"
 pause

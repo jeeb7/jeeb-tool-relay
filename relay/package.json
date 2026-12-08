@@ -1,5 +1,5 @@
 {
-  "name": "roblox-chat-relay",
+  "name": "jeeb-tool-relay",
   "private": true,
   "scripts": {
     "dev": "wrangler dev --local",

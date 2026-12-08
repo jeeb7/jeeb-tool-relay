@@ -143,7 +143,7 @@ class TabLogicTests(unittest.TestCase):
         items = [("all", "All", 0, True), ("server", "Server", 0, False)] + [
             (f"lobby:{c}", f"Lobby {c}", 0, False) for c in ("AB12", "CD34", "EF56")
         ]
-        tabs, _, _ = oc.tab_layout(330, items, 1.0)
+        tabs, _, _ = oc.tab_layout(360, items, 1.0)
         self.assertEqual([t.label for t in tabs][2:], ["AB12", "CD34", "EF56"])
         self.assertEqual(len({t.rect.y for t in tabs}), 1)
         tabs, _, header_h = oc.tab_layout(200, items, 1.0)

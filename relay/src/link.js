@@ -21,6 +21,9 @@
 
 import {
   apiBase,
+  checkIn,
+  checkOut,
+  checkedIn,
   guildStatus,
   rememberGuildMember,
   setupGuild,
@@ -80,7 +83,8 @@ export async function linkStatus(url, env) {
   } catch (err) {
     if (!String(err).includes("no such table")) throw err;
   }
-  return json({ linked: true, discordName: row.discord_name ?? null, communities });
+  const c = await checkedIn(env, row.discord_id);
+  return json({ linked: true, discordName: row.discord_name ?? null, communities, checkedIn: c ? { name: c.name, until: c.until } : null });
 }
 
 // ---------- Discord login (OAuth2) ----------
@@ -272,7 +276,7 @@ export async function interactions(req, env, ctx) {
 
     if (cmd === "link") {
       const code = String(opt("code") ?? "").trim().toUpperCase();
-      if (!LINK_CODE_RE.test(code)) return reply("That doesn't look like a link code. It's the 6 letters/numbers shown in the Roblox Chat Relay app.");
+      if (!LINK_CODE_RE.test(code)) return reply("That doesn't look like a link code. It's the 6 letters/numbers shown in the Jeeb Tool Relay app.");
       const row = await env.DB.prepare("SELECT user_id, expires_at FROM link_codes WHERE code = ?").bind(code).first();
       if (!row || row.expires_at < Date.now()) {
         return reply("That code has expired or doesn't exist. Click **Link Discord** in the app again for a new one.");
@@ -289,7 +293,28 @@ export async function interactions(req, env, ctx) {
 
     if (cmd === "status") {
       if (!guildId) return reply("Run this inside a server.");
-      return reply(await guildStatus(env, guildId));
+      return reply(await guildStatus(env, guildId, user.id));
+    }
+
+    if (cmd === "checkin") {
+      if (!guildId) return reply("Run this inside a server.");
+      const linked = await env.DB.prepare("SELECT 1 AS x FROM discord_links WHERE discord_id = ?").bind(user.id).first();
+      if (!linked) return reply("Link your Roblox account first: click **Link Discord** in the Jeeb Tool Relay app.");
+      const set = await env.DB.prepare("SELECT 1 AS x FROM guilds WHERE guild_id = ?").bind(guildId).first();
+      if (!set) return reply("This server isn't set up yet. An admin can run **/setup**.");
+      const before = await checkedIn(env, user.id);
+      const until = await checkIn(env, user.id, guildId);
+      const moved = before && before.guildId !== guildId ? ` (moved from **${before.name}**)` : "";
+      return reply(
+        `Checked in here until <t:${Math.floor(until / 1000)}:f>${moved}. Each Roblox server you join now gets its own thread in this server. ` +
+          "Your other Discord servers only get your chat if a thread for that Roblox server is already there. **/checkout** to stop early.",
+      );
+    }
+
+    if (cmd === "checkout") {
+      return reply((await checkOut(env, user.id))
+        ? "Checked out. Your Roblox servers won't start new threads until you **/checkin** again."
+        : "You weren't checked in.");
     }
 
     if (cmd === "filter") {
@@ -353,7 +378,7 @@ async function guildFilterCommand(env, guildId, sub) {
     const { results } = await env.DB.prepare("SELECT word FROM guild_filter_words WHERE guild_id = ? ORDER BY word")
       .bind(guildId)
       .all();
-    if (!results?.length) return "This server has no extra words. Slurs are already hidden everywhere by Chat Relay's own list.";
+    if (!results?.length) return "This server has no extra words. Slurs are already hidden everywhere by Jeeb Tool Relay's own list.";
     // Spoilered, so the list itself isn't on show.
     return cutText(`**${results.length} extra word(s)** hidden in this server: ${results.map((r) => `||${r.word.replace(/\|/g, "")}||`).join(", ")}`, 1900);
   }
@@ -433,9 +458,9 @@ function reply(content) {
 
 function page(message, status) {
   return new Response(
-    `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Roblox Chat Relay</title>
+    `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Jeeb Tool Relay</title>
 <style>body{font:17px system-ui,sans-serif;max-width:520px;margin:15vh auto;padding:0 20px;line-height:1.5;color:#222}h1{font-size:22px}</style></head>
-<body><h1>Roblox Chat Relay</h1><p>${message}</p></body></html>`,
+<body><h1>Jeeb Tool Relay</h1><p>${message}</p></body></html>`,
     { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
   );
 }

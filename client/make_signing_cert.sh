@@ -1,9 +1,9 @@
 #!/bin/sh
-# Creates a self-signed code-signing certificate called "Roblox Chat Relay Dev" in your login keychain.
+# Creates a self-signed code-signing certificate called "Jeeb Tool Relay Dev" in your login keychain.
 # build_mac.sh signs the app with it, so macOS keeps the app's Input Monitoring permission across rebuilds.
 # It only lives on this Mac and is only used to sign this app.
 set -e
-NAME="Roblox Chat Relay Dev"
+NAME="Jeeb Tool Relay Dev"
 if security find-identity -p codesigning | grep -q "\"$NAME\""; then
   echo "\"$NAME\" already exists."; exit 0
 fi

@@ -21,6 +21,8 @@ const APP_ID = "111111111111111111";
 const GUILD = "222222222222222222";
 const ALICE = "333333333333333333"; // Discord user, admin in GUILD
 const BOB = "444444444444444444"; // Discord user in another server only
+const CAROL = "666666666666666666"; // Discord user in GUILD, never checks in
+const JOB3 = "9a1f6c3e-2b4d-4e8f-9a0b-1c2d3e4f5a6b";
 const JOB = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const JOB2 = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
@@ -34,8 +36,8 @@ const fake = {
   posts: [], // { webhook, thread, body }
   followups: [],
   messages: [],
-  guilds: { [ALICE]: [GUILD, "555555555555555555"], [BOB]: ["555555555555555555"] },
-  codes: { goodA: ALICE, goodB: BOB },
+  guilds: { [ALICE]: [GUILD, "555555555555555555"], [BOB]: ["555555555555555555"], [CAROL]: [GUILD] },
+  codes: { goodA: ALICE, goodB: BOB, goodC: CAROL },
   refreshes: 0,
   commandPuts: [],
 };
@@ -80,6 +82,13 @@ const server = createServer(async (req, res) => {
     const id = nid();
     fake.threads.set(id, { parent: m[1], name: body.name, type: body.type, invitable: body.invitable, members: new Set() });
     return send(201, { id });
+  }
+  if (req.method === "DELETE" && (m = p.match(/^\/channels\/(\d+)$/))) {
+    const t = fake.threads.get(m[1]);
+    if (!t || t.deleted) return send(404, { code: 10003 });
+    t.deleted = true;
+    fake.deletedThreads = (fake.deletedThreads ?? 0) + 1;
+    return send(200, { id: m[1] });
   }
   if ((m = p.match(/^\/channels\/(\d+)\/thread-members\/(\d+)$/))) {
     const t = fake.threads.get(m[1]);
@@ -245,6 +254,21 @@ try {
   check("status: linked as alice, community RP City", j.linked && j.discordName === "alice" && j.communities.length === 1 && j.communities[0] === "RP City", JSON.stringify(j));
   check("only the bot's servers count as communities", sql(`SELECT COUNT(*) AS n FROM user_guilds WHERE discord_id = '${ALICE}'`)[0].n === 2);
 
+  // Not checked in: a Roblox server gets no new thread
+  j = await (await app("/presence", { userId: "101", jobId: JOB, placeId: "606849621", universeId: "", lobbies: [] })).json();
+  check("not checked in: presence makes no server thread", /checkin/.test(j.communities?.["RP City"]?.[`server:${JOB}`] ?? "") &&
+    sql(`SELECT COUNT(*) AS n FROM guild_threads`)[0].n === 0, JSON.stringify(j));
+  j = await (await discord(cmd("checkin", BOB, "0"))).json();
+  check("/checkin refused when not linked", /Link your Roblox account first/.test(j.data.content), j.data.content);
+  j = await (await discord(cmd("checkin", ALICE, "0"))).json();
+  check("/checkin: checked in for 24 hours", /^Checked in here until <t:\d+:f>/.test(j.data.content), j.data.content);
+  const ciUntil = sql(`SELECT until_at FROM checkins WHERE discord_id = '${ALICE}'`)[0]?.until_at;
+  check("check-in saved for 24 hours", Math.abs(ciUntil - Date.now() - 24 * 3600e3) < 60e3);
+  j = await (await discord(cmd("status", ALICE, "0"))).json();
+  check("/status shows you're checked in here", /checked in here until/.test(j.data.content), j.data.content);
+  j = await (await app("/link/status?userId=101")).json();
+  check("app link status shows the check-in", j.checkedIn?.name === "RP City" && j.checkedIn.until === ciUntil, JSON.stringify(j));
+
   // Presence: joining a Roblox server makes a private thread and adds the player
   j = await (await app("/presence", { userId: "101", jobId: JOB, placeId: "606849621", universeId: "", lobbies: [] })).json();
   check("presence result", j.communities?.["RP City"]?.[`server:${JOB}`] === true, JSON.stringify(j));
@@ -353,6 +377,46 @@ try {
   check("blocked user can't send presence", (await app("/presence", { userId: "303", jobId: JOB, lobbies: [] })).status === 403);
   check("presence: bad jobId refused", (await app("/presence", { userId: "101", jobId: "nope", lobbies: [] })).status === 400);
   check("presence needs the app key", (await fetch(BASE + "/presence", { method: "POST", body: "{}" })).status === 401);
+
+  // Carol: linked, in RP City, never checked in
+  j = await (await app("/link/start", { userId: "202" })).json();
+  await fetch(`${BASE}/oauth/callback?code=goodC&state=${j.code}`);
+  r = await msg("202", JOB, "carol in alice's server");
+  j = await r.json();
+  check("not checked in: chat still goes into an existing server thread", j.results.server === true &&
+    fake.posts.at(-1).body.content === "carol in alice's server" && fake.threads.get(fake.posts.at(-1).thread)?.members.has(CAROL), JSON.stringify(j));
+  r = await msg("202", JOB3, "carol alone");
+  j = await r.json();
+  check("not checked in: no new thread for a server with none", j.results.server !== true &&
+    !sql(`SELECT COUNT(*) AS n FROM guild_threads WHERE key = 'server:${JOB3}'`)[0].n, JSON.stringify(j));
+
+  // Empty Roblox servers: their threads are deleted by the cleanup
+  const job1Thread = sql(`SELECT thread_id FROM guild_threads WHERE key = 'server:${JOB}'`)[0].thread_id;
+  const job2Thread = sql(`SELECT thread_id FROM guild_threads WHERE key = 'server:${JOB2}'`)[0].thread_id;
+  await app("/presence", { userId: "101", jobId: JOB, placeId: "606849621", universeId: "", lobbies: [] });
+  await app("/presence", { userId: "202", jobId: "", lobbies: [] }); // Carol left the game
+  sql(`UPDATE guild_threads SET claimed_at = ${Date.now() - 10 * 60e3} WHERE key LIKE 'server:%'`);
+  r = await fetch(BASE + "/__scheduled?cron=*/10+*+*+*+*");
+  await until(() => fake.threads.get(job2Thread)?.deleted);
+  check("cleanup deletes the thread of a server nobody is in", fake.threads.get(job2Thread)?.deleted === true &&
+    !sql(`SELECT COUNT(*) AS n FROM guild_threads WHERE key = 'server:${JOB2}'`)[0].n);
+  check("...and keeps the thread of a server someone is still in", !fake.threads.get(job1Thread)?.deleted &&
+    sql(`SELECT COUNT(*) AS n FROM guild_threads WHERE key = 'server:${JOB}'`)[0].n === 1);
+  check("lobby threads are never swept", sql(`SELECT COUNT(*) AS n FROM guild_threads WHERE key LIKE 'lobby:%'`)[0].n >= 1);
+  sql(`UPDATE server_presence SET seen_at = 0`);
+  await fetch(BASE + "/__scheduled?cron=*/10+*+*+*+*");
+  await until(() => fake.threads.get(job1Thread)?.deleted);
+  check("a server nobody has reported for 30 minutes counts as empty", fake.threads.get(job1Thread)?.deleted === true);
+  r = await msg("101", JOB, "back again");
+  check("coming back makes a fresh thread", (await r.json()).results.server === true &&
+    sql(`SELECT thread_id FROM guild_threads WHERE key = 'server:${JOB}'`)[0]?.thread_id !== job1Thread);
+
+  // /checkout
+  j = await (await discord(cmd("checkout", ALICE, "0"))).json();
+  check("/checkout", /^Checked out/.test(j.data.content), j.data.content);
+  r = await msg("101", JOB2, "after checkout");
+  check("after /checkout no new server threads", (await r.json()).results.server !== true);
+  await discord(cmd("checkin", ALICE, "0"));
 
   // Name colour + custom picture
   const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082", "hex");

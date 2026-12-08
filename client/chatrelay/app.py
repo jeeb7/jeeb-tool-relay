@@ -1,4 +1,4 @@
-"""The Roblox Chat Relay window."""
+"""The Jeeb Tool Relay window."""
 
 import base64
 import collections
@@ -25,6 +25,7 @@ from .overlay_core import COLOR_HEX, COLOR_KEYS, OverlayController, badge_text, 
 from .relay import RelayClient, RelayError
 from .robloxlog import LogWatcher, RobloxState
 
+PRESENCE_EVERY_MS = 5 * 60_000  # the relay deletes a server's threads after 30 min with no one reporting in
 NOTICE = (
     "While Roblox is the window in front, this app reads what you type into Roblox chat "
     "(from pressing / until Enter) and posts it to the group's Discord with your RP name, "
@@ -179,7 +180,7 @@ class App:
         self._poll_since = time.monotonic()
         self._feed_error = None
 
-        root.title("Roblox Chat Relay")
+        root.title("Jeeb Tool Relay")
         root.resizable(False, False)
         self._build()
 
@@ -203,6 +204,7 @@ class App:
         self._sync_tab_buttons()
         root.protocol("WM_DELETE_WINDOW", self._quit)
         self._refresh()
+        root.after(PRESENCE_EVERY_MS, self._presence_heartbeat)
 
         if not self.cfg.seen_notice:
             messagebox.showinfo("What this app does", NOTICE, parent=root)
@@ -562,7 +564,7 @@ class App:
             msg = (
                 "macOS needs to allow this app to read the keyboard.\n\n"
                 "Open System Settings → Privacy & Security → Input Monitoring, "
-                "turn on Roblox Chat Relay (or Terminal/Python if you started it from there), "
+                "turn on Jeeb Tool Relay (or Terminal/Python if you started it from there), "
                 "then quit and reopen the app."
             )
         else:
@@ -732,13 +734,14 @@ class App:
     def _got_link_status(self, result):
         if isinstance(result, Exception):
             return  # not important enough to show an error; the button still works
-        linked, name, communities = result
+        linked, name, communities, checked_in = result
         if linked:
             was_waiting = getattr(self, "_link_wait_until", 0)
             self._link_wait_until = 0
             where = ", ".join(communities[:3]) + (" …" if len(communities) > 3 else "")
             self.discord_label.config(
-                text=f"Discord: linked as {name}" + (f" · chat goes to {where}" if where else " · none of your servers use Chat Relay yet"),
+                text=f"Discord: linked as {name}"
+                + (f" · checked in to {checked_in}" if checked_in else (f" · /checkin in {where} for server threads" if where else " · none of your servers use Jeeb Tool Relay yet")),
                 foreground="#0a7a2f",
             )
             self.link_btn.config(text="Re-link")
@@ -746,6 +749,15 @@ class App:
                 self._linked = True
                 self._presence_sent = None  # send where we are now, so threads appear straight away
                 self._maybe_presence()
+
+    def _presence_heartbeat(self):
+        """Every few minutes, tells the relay we're still in this Roblox server, so its thread isn't cleaned up."""
+        try:
+            if self.state.in_server:
+                self._presence_sent = None
+                self._maybe_presence()
+        finally:
+            self.root.after(PRESENCE_EVERY_MS, self._presence_heartbeat)
 
     def _maybe_presence(self):
         """When linked, tells the relay which Roblox server and lobbies we're in (once per change)."""
@@ -1093,7 +1105,7 @@ class App:
 def _lookup_username(user_id):
     try:
         req = urllib.request.Request(
-            f"https://users.roblox.com/v1/users/{user_id}", headers={"user-agent": "RobloxChatRelay/1.0"}
+            f"https://users.roblox.com/v1/users/{user_id}", headers={"user-agent": "JeebToolRelay/1.0"}
         )
         with urllib.request.urlopen(req, timeout=10, context=ssl_context()) as r:
             return json.loads(r.read()).get("name", "")

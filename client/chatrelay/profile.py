@@ -19,7 +19,7 @@ COLOR_NOTE = "In Discord your colour shows as a coloured square before your name
 PICTURE_SAVED = "Picture updated — Discord shows it on your next message."
 NO_PILLOW = (
     "Setting a picture needs the Pillow image library, which this copy of the app doesn't include.\n\n"
-    "Get the latest build of Roblox Chat Relay, or run  pip install pillow  if you start it from source."
+    "Get the latest build of Jeeb Tool Relay, or run  pip install pillow  if you start it from source."
 )
 
 

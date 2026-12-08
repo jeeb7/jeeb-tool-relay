@@ -9,7 +9,7 @@ Safety (Windows):
     Roblox; NOACTIVATE means they never become the foreground window, so keys_win.py's
     GetForegroundWindow check still sees Roblox. Nothing here ever takes mouse or keyboard input
     (edit mode is driven from buttons in the app window), so no WM_MOUSEACTIVATE handling is needed.
-  * Our windows are titled "Roblox Chat Relay overlay" and are sized to the panel and each bubble,
+  * Our windows are titled "Jeeb Tool Relay overlay" and are sized to the panel and each bubble,
     never the whole game. They are never hidden from screen capture (no SetWindowDisplayAffinity).
   * The backend is only created while our own process owns the foreground window (it refuses
     otherwise), so Tk's one-time first map of each window can never take focus from Roblox.
@@ -344,7 +344,7 @@ class WinOverlayBackend:
         self._img_cache = {}  # (png id, px) -> PhotoImage
         if not app_in_front():
             # Tk maps each window once below; only do that while we, not Roblox, are in front.
-            raise OverlayUnavailable("bring the Chat Relay window to the front, then click Show overlay")
+            raise OverlayUnavailable("bring the Jeeb Tool Relay window to the front, then click Show overlay")
 
         # Panel: two windows of ours. Underneath, a dark rounded background (and the tab pills) whose
         # alpha fades when the chat goes quiet; on top, the text (tabs' labels, lines, brand tag) at
@@ -527,7 +527,7 @@ class WinOverlayBackend:
             _rounded_rect(c, r.x, r.y, r.right, r.bottom, r.h / 2, fill="#9a9a9a" if t.selected else "#4a4a4a", outline="")
 
     def _draw_tabs(self, rect, view):
-        """The text window's header: tab labels, unread counts and the "Chat Relay" brand tag."""
+        """The text window's header: tab labels, unread counts and the "Jeeb Tool Relay" brand tag."""
         c = self.tabs_canvas
         s = view.scale
         c.configure(width=int(round(rect.w)), height=max(1, int(round(view.header_h))))

@@ -19,7 +19,7 @@ from .net import ssl_context
 MAX_BYTES = 512 * 1024
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 TIMEOUT = 8
-USER_AGENT = "RobloxChatRelay/1.0"
+USER_AGENT = "JeebToolRelay/1.0"
 _HOSTS = ("rbxcdn.com", "roblox.com")
 
 

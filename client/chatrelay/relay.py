@@ -32,7 +32,7 @@ class RelayClient:
                 headers={
                     "content-type": content_type,
                     "x-app-key": self.app_key,
-                    "user-agent": "RobloxChatRelay/1.0",
+                    "user-agent": "JeebToolRelay/1.0",
                 },
             )
             with urllib.request.urlopen(req, timeout=TIMEOUT, context=ssl_context()) as r:
@@ -87,12 +87,14 @@ class RelayClient:
         return code, int(reply.get("expiresIn") or 600), url if isinstance(url, str) and url.startswith("https://") else None
 
     def link_status(self, *, user_id):
-        """(linked, discord name or None, [community names])."""
+        """(linked, discord name or None, [community names], name of the server checked in to or None)."""
         reply = self._call("GET", "/link/status?" + urllib.parse.urlencode({"userId": user_id}))
         communities = reply.get("communities")
         if not isinstance(communities, list):
             communities = []
-        return bool(reply.get("linked")), reply.get("discordName"), [str(c) for c in communities][:20]
+        ci = reply.get("checkedIn")
+        checked_in = str(ci.get("name")) if isinstance(ci, dict) and ci.get("name") else None
+        return bool(reply.get("linked")), reply.get("discordName"), [str(c) for c in communities][:20], checked_in
 
     def presence(self, *, user_id, job_id, place_id, universe_id, lobbies):
         """Tells the relay where the player is, so the bot adds them to those Discord threads."""

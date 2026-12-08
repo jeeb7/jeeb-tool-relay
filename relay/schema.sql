@@ -151,3 +151,20 @@ CREATE TABLE IF NOT EXISTS user_prefs (
   avatar_ext  TEXT,
   updated_at  INTEGER NOT NULL
 );
+
+-- /checkin: the one community a Discord user's Roblox servers get new threads in, until until_at.
+CREATE TABLE IF NOT EXISTS checkins (
+  discord_id TEXT PRIMARY KEY,
+  guild_id   TEXT NOT NULL,
+  until_at   INTEGER NOT NULL
+);
+
+-- Which Roblox server ("server:<jobId>") each app user is in, from presence and messages.
+-- A server with no row here has its community threads deleted by the cleanup.
+CREATE TABLE IF NOT EXISTS server_presence (
+  job_key  TEXT NOT NULL,
+  user_id  TEXT NOT NULL,
+  seen_at  INTEGER NOT NULL,
+  PRIMARY KEY (job_key, user_id)
+);
+CREATE INDEX IF NOT EXISTS server_presence_user ON server_presence (user_id);

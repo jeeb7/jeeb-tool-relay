@@ -1,4 +1,4 @@
-// Roblox Chat Relay: receives chat messages from the desktop app and posts them
+// Jeeb Tool Relay: receives chat messages from the desktop app and posts them
 // into a Discord forum channel through one webhook.
 //
 //   POST /message        { userId, rpName, jobId, placeId, universeId, text, lobbies: ["ABCD"], scene }
@@ -39,7 +39,7 @@
 // A Cron Trigger (wrangler.toml) runs scheduled() to prune old history, rate rows and profiles.
 
 import { interactions, invite, linkStart, linkStatus, oauthCallback, oauthStart, refreshGuilds } from "./link.js";
-import { BOT_PERMISSIONS, SERVER_THREAD_KEEP_MS, bot, postToCommunities, syncPresence } from "./community.js";
+import { BOT_PERMISSIONS, SERVER_THREAD_KEEP_MS, bot, notePresence, postToCommunities, sweepEmptyServerThreads, syncPresence } from "./community.js";
 import { COMMANDS, COMMANDS_VERSION } from "./commands.js";
 import { clearAvatar, colorsFor, customAvatarUrl, getPrefs, handleProfile, serveAvatar } from "./prefs.js";
 
@@ -251,6 +251,7 @@ async function handleMessage(req, env, deadline) {
   };
 
   const serverKey = `server:${jobId.toLowerCase()}`;
+  await notePresence(env, userId, serverKey);
   const joinLink = PLACE_RE.test(placeId) ? joinLinkPayload(placeId, jobId) : null;
   const forum = Boolean(env.WEBHOOK_URL);
   if (forum) results.server = await postToThread(
@@ -321,6 +322,8 @@ async function handlePresence(req, env, deadline) {
   if (await isBlocked(env, userId)) return json({ error: "blocked" }, 403);
   const ip = clientIp(req);
   if (!(await allowPost(env, userId, ip))) return json({ error: "slow down" }, 429);
+  // Every app user counts towards "someone is still in this Roblox server", linked to Discord or not.
+  await notePresence(env, userId, jobId ? `server:${jobId.toLowerCase()}` : null);
 
   const link = await env.DB.prepare("SELECT discord_id FROM discord_links WHERE user_id = ?").bind(userId).first().catch(() => null);
   if (!link) return json({ communities: {} });
@@ -396,7 +399,7 @@ async function createLobby(req, env, deadline) {
       env,
       {
         content: `**Lobby ${code}** opened by ${escapeMd(who)}.\nJoin it in the app with code **${code}**.`,
-        username: "Chat Relay",
+        username: "Jeeb Tool Relay",
         thread_name: `Lobby ${code}`,
         allowed_mentions: { parse: [] },
         flags: SUPPRESS_EMBEDS,
@@ -925,6 +928,11 @@ async function cleanup(env) {
       console.error("cleanup", name, String(err));
     }
   }
+  try {
+    removed.emptyServerThreads = await sweepEmptyServerThreads(env, now);
+  } catch (err) {
+    console.error("cleanup", "emptyServerThreads", String(err));
+  }
   console.log("cleanup", JSON.stringify(removed));
   return removed;
 }
@@ -1085,7 +1093,7 @@ function joinLinkPayload(placeId, jobId) {
   const link = `https://www.roblox.com/games/start?placeId=${placeId}&gameInstanceId=${jobId.toLowerCase()}`;
   return {
     content: `[Join this server](${link})`,
-    username: "Chat Relay",
+    username: "Jeeb Tool Relay",
     allowed_mentions: { parse: [] },
     flags: SUPPRESS_EMBEDS,
   };
